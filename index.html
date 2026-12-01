@@ -75,6 +75,8 @@
   <script defer src="/assets/frame-fallback.js"></script>
   <script defer src="/assets/video-rules.js"></script>
   <script defer src="/assets/site-nav.js"></script>
+  <!-- Sponsored Cam girls link + the three admin-configured ad placements. -->
+  <script defer src="/assets/ads.js"></script>
   <link rel="stylesheet" href="/assets/site.css">
 </head>
 <body class="home-page">
@@ -127,12 +129,14 @@
       <div class="grid-shorts masonry-grid" id="shorts-grid"></div>
     </section>
 
-    <div class="ad-slot shell-ad" id="ad-banner" hidden></div>
-
     <section class="section home-section" id="latest-section" aria-labelledby="latest-title" hidden>
       <div class="section-head compact-section-head"><h2 id="latest-title">Latest</h2></div>
       <div class="grid-latest" id="latest-grid"></div>
     </section>
+
+    <!-- Native banner: between the Newest shelf and the Movies shelf. One slot
+         per page, 250px reserved so nothing jumps. Removed when no ad is set. -->
+    <div class="ad-slot ad-native-slot shell-ad" id="ad-native-slot" data-ad-native hidden></div>
 
     <section class="section" id="filtered-section" aria-labelledby="filtered-title" hidden>
       <div class="section-head compact-section-head">
@@ -170,7 +174,11 @@
         <a href="./terms.html">Terms</a><a href="./privacy.html">Privacy</a><a href="./compliance.html">2257</a>
       </nav>
       <span class="footer-badge">18+ only</span>
-      <a class="footer-telegram" data-telegram href="#telegram"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m22 2-7 20-4-9-9-4Z"></path><path d="M22 2 11 13"></path></svg><span>Telegram</span></a>
+      <div class="footer-socials">
+        <a class="footer-telegram" data-telegram href="#telegram"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m22 2-7 20-4-9-9-4Z"></path><path d="M22 2 11 13"></path></svg><span>Telegram</span></a>
+        <!-- Sponsored; hidden until a Cam girls link is saved in /admin. -->
+        <a class="footer-telegram footer-cam" data-cam-girls href="#" hidden><span class="footer-cam__icon" aria-hidden="true">🎥</span><span>Cam girls</span></a>
+      </div>
     </div>
   </footer>
 
@@ -189,30 +197,10 @@
     // but stays inactive (and says so on hover) instead of linking nowhere.
     let TELEGRAM_URL = "";
 
-    // ADVERTISING — one config object drives every ad slot on the page.
-    // Paste the ad snippet (Adsterra or any network) as a string. A slot with an
-    // empty `code` is removed completely: no placeholder box, no reserved space.
-    //   banner    – responsive banner between Shorts and Latest (300x250 on
-    //               phones, 728x90 on desktop).
-    //   native    – one native card inside the feed, after every `every` videos.
-    //   smartlink – the single "Sponsored" card in the feed; set `url` for a
-    //               text card or `code` for an image/banner card.
-    const AD_CONFIG = {
-      banner: {
-        label: "Advertisement",
-        code: ""
-      },
-      native: {
-        label: "Advertisement",
-        every: 8,
-        code: ""
-      },
-      smartlink: {
-        label: "Sponsored",
-        url: "",
-        code: ""
-      }
-    };
+    // ADVERTISING — nothing is hardcoded here. The popunder, social bar and
+    // native banner scripts, and the sponsored Cam girls link, are saved in
+    // /admin (Settings → "Ads and links") and loaded by assets/ads.js only when
+    // they are enabled. An empty setting loads nothing at all.
 
     /* ================================================================
        ICONS (inline SVG — no icon-library download)
@@ -330,13 +318,10 @@
       const telegram = clean(siteSettings.telegramUrl);
       if (/^https?:\/\//i.test(telegram)) TELEGRAM_URL = telegram;
 
-      const asCode = (value) => (typeof value === "string" ? value.trim() : "");
-      const smartlinkUrl = asCode(siteSettings.adSmartlinkUrl);
-
-      AD_CONFIG.banner.code = asCode(siteSettings.adBannerCode);
-      AD_CONFIG.native.code = asCode(siteSettings.adNativeCode);
-      AD_CONFIG.smartlink.code = asCode(siteSettings.adSmartlinkCode);
-      if (/^https?:\/\//i.test(smartlinkUrl)) AD_CONFIG.smartlink.url = smartlinkUrl;
+      /* The sponsored Cam girls link and the three ad placements come from the
+         same settings response. assets/ads.js applies them (it reuses this very
+         load), so nothing here parses ad markup. */
+      window.SiteAds?.fromSettings?.(siteSettings);
     }
 
     // Every tag of a video, as a list. The panel writes them comma separated.
@@ -879,117 +864,62 @@
     }
 
     /* ================================================================
-       ADVERTISEMENTS — every slot is built from AD_CONFIG
+       NATIVE AD SLOT — one per page, in the page body
+       ----------------------------------------------------------------
+       The script itself is injected by assets/ads.js (after the age gate and
+       the page load). This side only decides WHERE the reserved slot sits, so
+       the network's ad appears after the first 8 cards. The slot keeps a 250px
+       minimum height, so placing or filling it never moves the page.
+
+       It deliberately never sits inside the grid: the masonry columns are
+       rebuilt on a breakpoint change, which would detach an ad that its own
+       script is holding a reference to.
        ================================================================ */
-    const adCode = (value) => (typeof value === "string" ? value.trim() : "");
-    const adLabel = (slot) => (slot && slot.label) || "Advertisement";
+    const NATIVE_EVERY = 8;
 
-    const adUrl = (value) => {
-      try {
-        const parsed = new URL(String(value || "").trim());
-        return ["http:", "https:"].includes(parsed.protocol) ? parsed.href : "";
-      } catch (error) {
-        return "";
+    function resetNativeSlot() {
+      const slot = $(".ad-native-slot");
+      if (!slot) return;
+      /* A slot that already holds an ad keeps it: changing view only moves the
+         node (its children travel with it), never empties it. An untouched slot
+         is put out of sight until the view that is rendering asks for it. */
+      if (slot.dataset.mounted === "1") return;
+      slot.hidden = true;
+      slot.classList.remove("is-active");
+      slot.style.minHeight = "";
+      slot.replaceChildren();
+    }
+
+    /* Home only: the slot belongs to the markup, between the Newest shelf and
+       the filter section. It is revealed there only once the shelf above it
+       actually has 8 cards, so no visitor sees an empty reserved box. */
+    function revealHomeNativeSlot() {
+      const slot = $(".ad-native-slot");
+      const grid = $("#latest-grid");
+      const filtered = $("#filtered-section");
+      if (!slot || !grid || !filtered) return;
+      if ((grid._videoCount || 0) < NATIVE_EVERY) return;
+      /* Home: back to the slot's own place in the markup, between the Newest
+         shelf and the Movies section. Moving the node keeps an ad that is
+         already inside it. */
+      if (slot.nextElementSibling !== filtered) {
+        filtered.parentNode.insertBefore(slot, filtered);
       }
-    };
-
-    // Scripts inserted with innerHTML never execute. Re-create them once the
-    // slot is close to the viewport, which is what keeps ad code lazy.
-    function runAdScripts(frame) {
-      frame.querySelectorAll("script").forEach((stale) => {
-        const script = document.createElement("script");
-        for (const attribute of stale.attributes) script.setAttribute(attribute.name, attribute.value);
-        script.textContent = stale.textContent;
-        stale.replaceWith(script);
-      });
+      window.SiteAds?.refresh?.();
     }
 
-    const adObserver = "IntersectionObserver" in window
-      ? new IntersectionObserver((entries) => {
-          entries.forEach((entry) => {
-            if (!entry.isIntersecting) return;
-            adObserver.unobserve(entry.target);
-            runAdScripts(entry.target);
-          });
-        }, { rootMargin: "300px 0px" })
-      : null;
-
-    function startAd(frame) {
-      if (!frame) return;
-      if (adObserver) adObserver.observe(frame);
-      else runAdScripts(frame);
-    }
-
-    function createAdCard(slot, code) {
-      const card = document.createElement("article");
-      card.className = "ad-card";
-
-      const label = document.createElement("span");
-      label.className = "ad-card__label";
-      label.textContent = adLabel(slot);
-
-      const frame = document.createElement("div");
-      frame.className = "ad-card__frame";
-      frame.innerHTML = code;
-
-      card.append(label, frame);
-      startAd(frame);
-      return card;
-    }
-
-    function createNativeAdCard() {
-      const slot = AD_CONFIG.native || {};
-      const code = adCode(slot.code);
-      return code ? createAdCard(slot, code) : null;
-    }
-
-    function createSmartlinkCard() {
-      const slot = AD_CONFIG.smartlink || {};
-      const code = adCode(slot.code);
-      const href = adUrl(slot.url);
-      if (!code && !href) return null;
-      if (code) return createAdCard(slot, code);
-
-      const card = document.createElement("article");
-      card.className = "sponsored-card";
-      card.innerHTML = `
-        <a class="sponsored-card__link" href="${esc(href)}" target="_blank" rel="noopener sponsored">
-          <span>
-            <span class="sponsored-label">${esc(adLabel(slot))} · Exclusive</span>
-            <span class="sponsored-card__title">A private offer, selected for you.</span>
-            <span class="sponsored-card__description">Discover the featured promotion. This clearly marked sponsored placement is separate from the video library.</span>
-          </span>
-          <span class="sponsored-card__cta">Explore offer
-            <svg class="icon" viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"></path></svg>
-          </span>
-        </a>`;
-      return card;
-    }
-
-    // (a) Banner between Shorts and Trending. Hidden when no code is configured.
-    function mountBannerAd() {
-      const container = $("#ad-banner");
-      if (!container) return;
-      const slot = AD_CONFIG.banner || {};
-      const code = adCode(slot.code);
-
-      if (!code) {
-        container.hidden = true;
-        container.replaceChildren();
-        return;
+    /* Places the single slot directly after the grid of the view that is
+       showing. The node is only moved, never rebuilt, so an ad that is already
+       inside it survives the move. */
+    function placeNativeSlot(grid) {
+      const slot = $(".ad-native-slot");
+      if (!slot || !grid || !grid.parentNode) return;
+      /* Moving the node never removes an ad that is already inside it, so a
+         mounted slot follows the grid of the view being rendered. */
+      if (slot.previousElementSibling !== grid) {
+        grid.parentNode.insertBefore(slot, grid.nextSibling);
       }
-
-      const label = document.createElement("span");
-      label.className = "ad-slot__label";
-      label.textContent = adLabel(slot);
-
-      const frame = document.createElement("div");
-      frame.className = "ad-slot__frame";
-      frame.innerHTML = code;
-
-      container.replaceChildren(label, frame);
-      container.hidden = false;
-      startAd(frame);
+      window.SiteAds?.refresh?.();
     }
 
     /* ================================================================
@@ -1016,7 +946,6 @@
     }
 
     function estimatedCardHeight(card, columnWidth, mobile) {
-      if (card.classList.contains("sponsored-card") || card.classList.contains("ad-card")) return mobile ? 190 : 230;
       const poster = card.querySelector(".poster");
       const ratio = parseFloat(poster && poster.style.getPropertyValue("--ar"));
       return columnWidth / (Number.isFinite(ratio) && ratio > 0 ? ratio : 16 / 9) + (mobile ? 48 : 58);
@@ -1078,8 +1007,6 @@
       grid._masonryColumns = null;
       grid._columnHeights = null;
       grid._videoCount = 0;
-      grid._nativeInserted = false;
-      grid._smartlinkInserted = false;
     }
 
     /* Resize only matters when the column count actually changes. Nothing
@@ -1103,28 +1030,16 @@
       if (!grid._masonryCards) grid._masonryCards = [];
       const additions = [];
       const offset = grid._videoCount || 0;
-      const every = Math.max(1, Number(AD_CONFIG.native && AD_CONFIG.native.every) || 8);
 
       items.forEach((video, index) => {
-        const card = createVideoCard(video, { variant, eager: offset + index < 2 });
-        additions.push(card);
-        if (native && !grid._nativeInserted && (offset + index + 1) % every === 0) {
-          const ad = createNativeAdCard();
-          if (ad) { additions.push(ad); grid._nativeInserted = true; }
-        }
+        additions.push(createVideoCard(video, { variant, eager: offset + index < 2 }));
       });
 
       grid._videoCount = offset + items.length;
-      if (native && final && grid._videoCount) {
-        if (!grid._nativeInserted) {
-          const ad = createNativeAdCard();
-          if (ad) { additions.push(ad); grid._nativeInserted = true; }
-        }
-        if (!grid._smartlinkInserted) {
-          const smartlink = createSmartlinkCard();
-          if (smartlink) { additions.push(smartlink); grid._smartlinkInserted = true; }
-        }
-      }
+      /* The reserve slot may only sit after the first 8 cards. Placing it
+         before then is impossible (it is the grid's next sibling), so nothing
+         is inserted until the batch that crosses the threshold lands. */
+      if (native && grid._videoCount >= NATIVE_EVERY) placeNativeSlot(grid);
 
       if (grid.classList.contains("masonry-grid")) {
         grid._masonryCards.push(...additions);
@@ -1316,7 +1231,6 @@
       const filteredSection = $("#filtered-section");
       const catalogueSection = $("#catalogue-section");
       const empty = $("#catalogue-empty");
-      const banner = $("#ad-banner");
       const sortToggle = $("#sort-toggle");
       pagerToken += 1;
       loadScheduled = false;
@@ -1328,6 +1242,9 @@
       latestSection.hidden = true;
       filteredSection.hidden = true;
       catalogueSection.hidden = true;
+      /* The one native ad slot belongs to the section that is about to render;
+         it is re-placed (never duplicated) below. */
+      resetNativeSlot();
 
       if (state.view === "home") {
         if (sortToggle) sortToggle.hidden = true;
@@ -1339,10 +1256,15 @@
             shortsSection.hidden = false;
             fillGrid($("#shorts-grid"), discover, { variant: "shorts" });
           }
-          mountBannerAd();
+          /* The slot keeps its place in the markup between the Newest shelf and
+             the Movies shelf — it is only revealed when at least 8 cards are
+             above it. */
           if (homeLatest.length) {
             latestSection.hidden = false;
-            showPaginatedGrid($("#latest-grid"), homeLatest, { variant: "movie", native: true });
+            /* The slot already sits between this shelf and the Movies shelf in
+               the markup, so the grid must not move it. */
+            showPaginatedGrid($("#latest-grid"), homeLatest, { variant: "movie" });
+            revealHomeNativeSlot();
           }
           if (!discover.length && !homeLatest.length) {
             empty.textContent = "No videos yet.";
@@ -1351,7 +1273,6 @@
           return;
         }
 
-        banner.hidden = true;
         let items;
         let variant = "masonry";
         if (state.chip === "Newest" && !state.query.trim()) {
@@ -1378,11 +1299,11 @@
           return;
         }
         filteredSection.hidden = false;
-        showPaginatedGrid($("#filtered-grid"), items, { variant });
+        /* Category / search / Newest pages: the slot follows the first 8 cards. */
+        showPaginatedGrid($("#filtered-grid"), items, { variant, native: true });
         return;
       }
 
-      banner.hidden = true;
       const hasFilter = isFilterActive();
       if (sortToggle) {
         sortToggle.hidden = hasFilter;
@@ -1417,9 +1338,10 @@
         return;
       }
       catalogueSection.hidden = false;
+      /* Shorts, Movies, Library and category/search: one slot after 8 cards. */
       showPaginatedGrid($("#catalogue-grid"), items, {
         variant: state.view === "movies" ? "movie" : state.view === "shorts" ? "shorts" : "masonry",
-        native: state.view === "movies"
+        native: true
       });
     }
 

@@ -89,11 +89,21 @@ CREATE TABLE IF NOT EXISTS stored_media (
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
+-- Site settings. The ad rows hold only what /api/settings extracted from a
+-- pasted network snippet: an https script URL, the loading attributes it needs
+-- and (native banner) the container div id. No raw HTML is ever stored.
 INSERT OR IGNORE INTO settings (key, value) VALUES
   ('site_name', 'BootyMansion'),
   ('telegram_url', ''),
-  ('ad_banner_code', ''),
-  ('ad_native_code', ''),
-  ('ad_smartlink_url', ''),
-  ('ad_smartlink_code', ''),
-  ('bot_feed_url', '');
+  ('cam_girls_url', ''),
+  ('bot_feed_url', ''),
+  ('ad_popunder_enabled', '0'),
+  ('ad_popunder_src', ''),
+  ('ad_popunder_attrs', '{}'),
+  ('ad_socialbar_enabled', '0'),
+  ('ad_socialbar_src', ''),
+  ('ad_socialbar_attrs', '{}'),
+  ('ad_native_enabled', '0'),
+  ('ad_native_src', ''),
+  ('ad_native_attrs', '{}'),
+  ('ad_native_container', '');

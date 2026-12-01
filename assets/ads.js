@@ -1,0 +1,465 @@
+/* ============================================================================
+   CAM GIRLS BUTTON + THE THREE AD PLACEMENTS
+   ----------------------------------------------------------------------------
+   Loaded on every public page as a classic (defer) script, after
+   assets/catalogue.js. It owns two things only:
+
+   1. The sponsored "🎥 Cam girls" link everywhere a Telegram button exists
+      (top bar, drawer, footer, watch page actions). The address comes from the
+      admin panel; when it is empty every button is hidden, so nothing is ever
+      shown that links nowhere.
+
+   2. The three ad placements — popunder, social bar and native banner. Nothing
+      is hardcoded: each one loads only when the admin saved it AND enabled it.
+      The script element is built here in JavaScript from a saved https URL
+      (never from pasted HTML), inside try/catch, so a failing ad network can
+      never break the page.
+
+   Timing: nothing runs before the age gate has been accepted and the page has
+   finished loading (which is also when the preloader hides), so ads never slow
+   the first view. The native slot reserves 250px so the page cannot jump, and
+   hides itself if the network renders nothing within 5 seconds.
+   ========================================================================== */
+(function () {
+  "use strict";
+
+  if (location.pathname === "/admin" || location.pathname.startsWith("/admin/")) return;
+
+  var NATIVE_MIN_HEIGHT = 250;
+  var NATIVE_RENDER_WAIT = 5000;
+  var SETTINGS_TTL_MS = 60000;
+  var SETTINGS_KEY = "bootymansion.adsettings.v1";
+
+  /* ---- small helpers --------------------------------------------------- */
+
+  function isHttps(value) {
+    return typeof value === "string" && /^https:\/\/[^\s]+$/i.test(value.trim());
+  }
+
+  /* Safe URLs only: an absolute https address, or a site-relative one that
+     resolves to https (the shipped default is "/go" until a link is saved). */
+  function absoluteHttps(value) {
+    var raw = typeof value === "string" ? value.trim() : "";
+    if (!raw) return "";
+    try {
+      var parsed = new URL(raw, location.href);
+      return parsed.protocol === "https:" ? parsed.href : "";
+    } catch (error) {
+      return "";
+    }
+  }
+
+  /* ======================================================================
+     1. "🎥 Cam girls"
+     ====================================================================== */
+
+  var camUrl = "";
+
+  /* The buttons are static markup with a data attribute, so this can run again
+     after any re-render without duplicating a listener. */
+  function paintCamLinks() {
+    var links = document.querySelectorAll("[data-cam-girls]");
+    for (var index = 0; index < links.length; index += 1) {
+      var link = links[index];
+      if (camUrl) {
+        link.href = camUrl;
+        link.target = "_blank";
+        link.rel = "noopener noreferrer sponsored nofollow";
+        link.setAttribute("aria-label", "Cam girls (sponsored)");
+        link.title = "Cam girls (sponsored)";
+        link.hidden = false;
+        link.removeAttribute("aria-hidden");
+        link.classList.remove("is-unconfigured");
+        link.removeAttribute("aria-disabled");
+      } else {
+        /* No link saved: the button disappears instead of linking nowhere. */
+        link.hidden = true;
+        link.removeAttribute("href");
+        link.setAttribute("aria-hidden", "true");
+      }
+    }
+  }
+
+  function setCamUrl(value) {
+    camUrl = absoluteHttps(value);
+    paintCamLinks();
+  }
+
+  window.CamGirls = {
+    setUrl: setCamUrl,
+    /* Re-decorates buttons that were rendered after the first paint. */
+    refresh: paintCamLinks,
+    url: function () { return camUrl; }
+  };
+
+  /* ======================================================================
+     2. The three ad placements
+     ====================================================================== */
+
+  /* One record per placement. Each is injected at most once per page load; the
+     native banner owns the page's single slot. */
+  var state = {
+    config: null,      // the last applied settings.ads object
+    popunder: null,    // the <script> currently in <head>
+    socialBar: null,   // the <script> currently at the end of <body>
+    native: null,      // signature of the ad in the slot
+    started: false,
+    nativeReset: false
+  };
+
+  function adOf(name) {
+    var ad = state.config && state.config[name];
+    if (!ad || ad.enabled !== true) return null;
+    var src = isHttps(ad.src) ? ad.src.trim() : "";
+    if (!src) return null;
+    return {
+      src: src,
+      attrs: ad.attrs && typeof ad.attrs === "object" ? ad.attrs : {},
+      containerId: typeof ad.containerId === "string" ? ad.containerId.trim() : ""
+    };
+  }
+
+  function anyAdConfigured() {
+    return Boolean(adOf("popunder") || adOf("socialBar") || adOf("nativeBanner"));
+  }
+
+  /* Builds the network's script element from the SAVED values only. */
+  function injectScript(src, attrs, parent) {
+    if (!isHttps(src) || !parent) return null;
+    var script = document.createElement("script");
+    script.src = src.trim();
+    script.async = true;
+    script.setAttribute("data-ad-loader", "1");
+    var map = attrs && typeof attrs === "object" ? attrs : {};
+    if (map["data-cfasync"] === "false" || map["data-cfasync"] === "true") {
+      script.setAttribute("data-cfasync", map["data-cfasync"]);
+    }
+    if (map.fetchpriority === "high" || map.fetchpriority === "low" || map.fetchpriority === "auto") {
+      script.setAttribute("fetchpriority", map.fetchpriority);
+    }
+    /* A failed ad load is ignored — it must never surface as a page error. */
+    script.addEventListener("error", function () { /* ignored on purpose */ });
+    parent.appendChild(script);
+    return script;
+  }
+
+  /* ---- popunder: once, in <head> ---------------------------------------- */
+  function mountPopunder() {
+    var ad = adOf("popunder");
+    if (!ad || state.popunder) return;
+    state.popunder = injectScript(ad.src, ad.attrs, document.head) || state.popunder;
+  }
+
+  /* ---- social bar: once, at the end of <body> --------------------------- */
+  function mountSocialBar() {
+    var ad = adOf("socialBar");
+    if (!ad || state.socialBar) return;
+    var host = document.createElement("div");
+    host.className = "ad-socialbar";
+    host.setAttribute("data-ad-socialbar", "1");
+    document.body.appendChild(host);
+    var script = injectScript(ad.src, ad.attrs, host);
+    if (!script) {
+      host.remove();
+      return;
+    }
+    state.socialBar = script;
+  }
+
+  /* ---- native banner: the page's one slot -------------------------------
+     The page decides where the slot sits; this only fills it. A request for
+     the script is remembered so a slot that appears later (a view rendered
+     after the settings arrived) is still filled exactly once. */
+  var nativePending = false;
+  var nativeWaiters = 0;
+
+  function nativeTarget() {
+    return document.querySelector("[data-ad-native], #ad-native-slot");
+  }
+
+  function requestNative() {
+    if (!adOf("nativeBanner")) return;
+    if (mountNativeBanner()) return;
+
+    /* No slot in the page (yet). Watch for it briefly instead of polling. */
+    nativePending = true;
+    if (typeof MutationObserver !== "function" || nativeWaiters > 0) return;
+    nativeWaiters += 1;
+    var observer = new MutationObserver(function () {
+      if (!nativePending) {
+        observer.disconnect();
+        nativeWaiters -= 1;
+        return;
+      }
+      if (mountNativeBanner()) {
+        nativePending = false;
+        observer.disconnect();
+        nativeWaiters -= 1;
+      }
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+    window.setTimeout(function () {
+      nativePending = false;
+      observer.disconnect();
+      nativeWaiters = Math.max(0, nativeWaiters - 1);
+    }, 30000);
+  }
+
+  function hideNative(target) {
+    if (!target) return;
+    target.hidden = true;
+    target.classList.remove("is-active");
+    target.style.minHeight = "";
+  }
+
+  function nativeSignature(ad) {
+    return [ad.src, ad.containerId, JSON.stringify(ad.attrs || {})].join("|");
+  }
+
+  function mountNativeBanner() {
+    var ad = adOf("nativeBanner");
+    if (!ad || !ad.containerId) return false;
+    var target = nativeTarget();
+    if (!target) return false;
+
+    var signature = nativeSignature(ad);
+    if (state.native === signature && target.querySelector(".ad-native-box")) return true;
+
+    /* A changed setting replaces the slot's contents; nothing is left over. */
+    target.replaceChildren();
+    state.native = signature;
+    /* The page must not move this node again: its own script is watching it. */
+    target.dataset.mounted = "1";
+    target.hidden = false;
+    target.classList.add("is-active");
+    /* 250px is reserved the moment the ad is mounted, so scrolling past it
+       cannot jump. It is released again if nothing renders. */
+    target.style.minHeight = NATIVE_MIN_HEIGHT + "px";
+
+    var box = document.createElement("div");
+    box.id = ad.containerId;
+    box.className = "ad-native-box";
+    target.appendChild(box);
+
+    if (!injectScript(ad.src, ad.attrs, target)) {
+      hideNative(target);
+      delete target.dataset.mounted;
+      state.native = null;
+      return false;
+    }
+
+    /* Nothing rendered? Take the slot out of the flow completely, so a broken
+       network leaves no 250px hole behind. */
+    window.setTimeout(function () {
+      if (!box.isConnected) return;
+      if (box.childElementCount === 0 && !String(box.textContent || "").trim()) hideNative(target);
+    }, NATIVE_RENDER_WAIT);
+    return true;
+  }
+
+  function mountAds() {
+    if (state.started || !anyAdConfigured()) return;
+    state.started = true;
+    try { mountPopunder(); } catch (error) { /* never break the page */ }
+    try { mountSocialBar(); } catch (error) { /* never break the page */ }
+    try { requestNative(); } catch (error) { /* never break the page */ }
+  }
+
+  /* ---- apply one settings payload --------------------------------------- */
+  function removeAll(marker) {
+    var nodes = document.querySelectorAll(marker);
+    for (var index = 0; index < nodes.length; index += 1) nodes[index].remove();
+  }
+
+  function setAds(ads) {
+    var next = ads && typeof ads === "object" ? ads : null;
+    var previous = state.config;
+    state.config = next;
+
+    if (next) {
+      /* A placement that is no longer enabled goes away: its script element is
+         removed and the page's slot is emptied. A script that already ran
+         cannot be un-run, but nothing new is ever injected. */
+      if (!adOf("popunder")) {
+        removeAll("head script[data-ad-loader]");
+        state.popunder = null;
+      }
+      if (!adOf("socialBar")) {
+        removeAll(".ad-socialbar");
+        removeAll("body script[data-ad-loader]");
+        state.socialBar = null;
+      }
+      if (!adOf("nativeBanner")) {
+        var slot = nativeTarget();
+        if (slot && (slot.childElementCount || state.native)) {
+          slot.replaceChildren();
+          hideNative(slot);
+          delete slot.dataset.mounted;
+          state.nativeReset = true;
+        }
+        state.native = null;
+      }
+    }
+
+    if (next !== previous) state.started = false;
+    if (/(?:\?|&)ads_debug=1(?:&|$)/.test(location.search)) window.__adsDebug = state;
+    if (!next) return;
+
+    /* Ads wait for the age gate + the page load. mountAds is idempotent, so
+       calling it again later (a re-placed slot) costs nothing. */
+    whenReady(mountAds);
+  }
+
+  /* Ads run only after the age gate has been accepted AND the page has
+     finished loading (which is when the preloader hides). A very slow resource
+     can hold `load` back, so there is one bounded fallback — still gated on the
+     age gate. */
+  function whenReady(callback) {
+    var loaded = document.readyState === "complete";
+    var gateTimer = 0;
+
+    function gateOpen() {
+      var root = document.documentElement;
+      if (root.classList.contains("age-locked")) return false;
+      if (document.querySelector(".age-gate")) return false;
+      return true;
+    }
+
+    function run() {
+      if (!loaded) return;
+      if (!gateOpen()) return;
+      window.clearInterval(gateTimer);
+      gateTimer = 0;
+      callback();
+    }
+
+    if (!loaded) {
+      window.addEventListener("load", function () { loaded = true; run(); }, { once: true });
+      window.setTimeout(function () { loaded = true; run(); }, 12000);
+    }
+
+    /* Accepting the gate removes the overlay and flips the root class. A short
+       interval is the smallest thing that catches both, and it stops itself. */
+    if (!gateOpen()) {
+      gateTimer = window.setInterval(run, 400);
+      window.setTimeout(function () { window.clearInterval(gateTimer); }, 10 * 60 * 1000);
+    }
+
+    run();
+  }
+
+  window.SiteAds = {
+    setConfig: setAds,
+    /* Called by a page after it (re)renders or re-places the native slot. */
+    refresh: function () {
+      if (!state.config) return;
+      if (!state.started) {
+        /* The page re-placed its slot before anything mounted: go through the
+           same gate + load wait, never mount straight away (that would put an
+           ad on top of the age gate). */
+        whenReady(mountAds);
+        return;
+      }
+      /* The page re-rendered its slot: fill it if it is empty again. */
+      try { requestNative(); } catch (error) { /* never break the page */ }
+    },
+    /* True when this module has already emptied the slot (a cleared ad), so
+       the page may place the slot again for its next view. */
+    consumed: function () { return state.nativeReset; },
+    /* Diagnostic helper: what this page actually mounted. */
+    status: function () {
+      return {
+        config: state.config,
+        popunder: Boolean(state.popunder),
+        socialBar: Boolean(state.socialBar),
+        nativeBanner: state.native
+      };
+    }
+  };
+
+  /* ======================================================================
+     3. Settings
+     ====================================================================== */
+
+  /* Settings read by an earlier page in this tab are reused for 60 seconds
+     only: assets/catalogue.js keeps its own copy for a whole session, which
+     would hold a saved Cam girls link or a new ad back far longer than the
+     documented minute. */
+  function readCached() {
+    try {
+      var entry = JSON.parse(window.sessionStorage.getItem(SETTINGS_KEY) || "null");
+      if (!entry || !Number.isFinite(entry.at) || Date.now() - entry.at > SETTINGS_TTL_MS) return null;
+      return entry.value;
+    } catch (error) {
+      return null;
+    }
+  }
+
+  function writeCached(value) {
+    try {
+      window.sessionStorage.setItem(SETTINGS_KEY, JSON.stringify({ at: Date.now(), value: value }));
+    } catch (error) { /* private mode: still applied for this page */ }
+  }
+
+  function fetchSettings() {
+    var controller = new AbortController();
+    var timer = window.setTimeout(function () { controller.abort(); }, 8000);
+    return fetch("/api/settings", {
+      headers: { accept: "application/json" },
+      credentials: "same-origin",
+      cache: "default",
+      signal: controller.signal
+    })
+      .then(function (response) { return response.ok ? response.json() : null; })
+      .then(function (payload) { return (payload && payload.settings) || null; })
+      .catch(function () { return null; })
+      .then(function (settings) { window.clearTimeout(timer); return settings; });
+  }
+
+  function loadSettings() {
+    var cached = readCached();
+    if (cached) return Promise.resolve(cached);
+
+    return fetchSettings().then(function (settings) {
+      if (settings) {
+        writeCached(settings);
+        return settings;
+      }
+      /* Network trouble: reuse the page's shared copy rather than nothing, so
+         an already-configured button does not blink out of existence. */
+      if (window.Catalogue && typeof window.Catalogue.settings === "function") {
+        return window.Catalogue.settings().catch(function () { return null; });
+      }
+      return null;
+    });
+  }
+
+  var applied = null;
+
+  function apply(settings) {
+    if (!settings || typeof settings !== "object") return;
+    if (settings === applied) return;
+    applied = settings;
+    try { setCamUrl(settings.camGirlsUrl); } catch (error) { /* cosmetic */ }
+    try { setAds(settings.ads); } catch (error) { /* never break the page */ }
+  }
+
+  /* The home and watch pages hand their own settings response over, which
+     saves a duplicate request. The same short cache is written so the next
+     page view in this tab starts from the same values. */
+  window.SiteAds.fromSettings = function (settings) {
+    if (!settings || typeof settings !== "object") return;
+    try { writeCached(settings); } catch (error) { /* private mode */ }
+    apply(settings);
+  };
+
+  function boot() {
+    loadSettings().then(apply).catch(function () { /* settings are decorative */ });
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", boot, { once: true });
+  } else {
+    boot();
+  }
+})();

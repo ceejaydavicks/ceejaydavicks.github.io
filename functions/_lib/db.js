@@ -85,10 +85,7 @@ const SCHEMA = [
 const DEFAULT_SETTINGS = {
   site_name: "BootyMansion",
   telegram_url: "",
-  ad_banner_code: "",
-  ad_native_code: "",
-  ad_smartlink_url: "",
-  ad_smartlink_code: ""
+  cam_girls_url: ""
 };
 
 /* Columns added after the first release. Databases created by an older build
@@ -500,29 +497,148 @@ export async function setVideoFlags(env, id, { featured, pinned }) {
 
 /* ---- settings ---------------------------------------------------------- */
 
+function parseAttrs(value) {
+  try {
+    const parsed = JSON.parse(value || "{}");
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+  } catch (error) {
+    /* A corrupt attribute blob must never break the settings read. */
+    return {};
+  }
+}
+
+/* Everything the admin panel edits. `readSettings` returns all of it (the panel
+   is authenticated); `publicSettings` below is the only shape that may leave
+   the server unauthenticated. */
 export async function readSettings(env) {
   const { results } = await env.DB.prepare("SELECT key, value FROM settings").all();
   const map = Object.fromEntries((results || []).map((row) => [row.key, row.value]));
   return {
     siteName: map.site_name ?? DEFAULT_SETTINGS.site_name,
     telegramUrl: map.telegram_url ?? DEFAULT_SETTINGS.telegram_url,
-    adBannerCode: map.ad_banner_code ?? DEFAULT_SETTINGS.ad_banner_code,
-    adNativeCode: map.ad_native_code ?? DEFAULT_SETTINGS.ad_native_code,
-    adSmartlinkUrl: map.ad_smartlink_url ?? DEFAULT_SETTINGS.ad_smartlink_url,
-    adSmartlinkCode: map.ad_smartlink_code ?? DEFAULT_SETTINGS.ad_smartlink_code,
-    botFeedUrl: map.bot_feed_url ?? ""
+    camGirlsUrl: map.cam_girls_url ?? DEFAULT_SETTINGS.cam_girls_url,
+    botFeedUrl: map.bot_feed_url ?? "",
+    ads: {
+      popunder: {
+        enabled: map.ad_popunder_enabled === "1",
+        src: map.ad_popunder_src ?? "",
+        attrs: parseAttrs(map.ad_popunder_attrs)
+      },
+      socialBar: {
+        enabled: map.ad_socialbar_enabled === "1",
+        src: map.ad_socialbar_src ?? "",
+        attrs: parseAttrs(map.ad_socialbar_attrs)
+      },
+      nativeBanner: {
+        enabled: map.ad_native_enabled === "1",
+        src: map.ad_native_src ?? "",
+        attrs: parseAttrs(map.ad_native_attrs),
+        containerId: map.ad_native_container ?? ""
+      }
+    }
   };
 }
 
 export const SETTINGS_KEYS = {
   siteName: "site_name",
   telegramUrl: "telegram_url",
-  adBannerCode: "ad_banner_code",
-  adNativeCode: "ad_native_code",
-  adSmartlinkUrl: "ad_smartlink_url",
-  adSmartlinkCode: "ad_smartlink_code",
-  botFeedUrl: "bot_feed_url"
+  camGirlsUrl: "cam_girls_url",
+  botFeedUrl: "bot_feed_url",
+  adPopunderEnabled: "ad_popunder_enabled",
+  adPopunderSrc: "ad_popunder_src",
+  adPopunderAttrs: "ad_popunder_attrs",
+  adSocialBarEnabled: "ad_socialbar_enabled",
+  adSocialBarSrc: "ad_socialbar_src",
+  adSocialBarAttrs: "ad_socialbar_attrs",
+  adNativeEnabled: "ad_native_enabled",
+  adNativeSrc: "ad_native_src",
+  adNativeAttrs: "ad_native_attrs",
+  adNativeContainer: "ad_native_container"
 };
+
+/* Keys from the previous, raw-HTML ad fields. They are deleted the first time
+   the admin saves an ad, so no pasted markup lingers in the database. */
+const LEGACY_SETTING_KEYS = ["ad_banner_code", "ad_native_code", "ad_smartlink_url", "ad_smartlink_code"];
+
+/* The three ad placements are the only ad shapes the site supports. */
+export const AD_PLACEMENTS = ["popunder", "socialBar", "nativeBanner"];
+
+/* Public settings — and NOTHING else. No bot feed URL, no pasted snippets, no
+   admin state. An ad's address is only published while it is enabled and has a
+   saved script, so a disabled or cleared ad is invisible to the public API (and
+   the site has nothing to inject). */
+export function publicSettings(settings) {
+  const ads = (settings && settings.ads) || {};
+  const pick = (slot, needsContainer) => {
+    const ad = ads[slot] || {};
+    const ready =
+      ad.enabled === true &&
+      typeof ad.src === "string" &&
+      /^https:\/\//i.test(ad.src) &&
+      (!needsContainer || (typeof ad.containerId === "string" && ad.containerId.length > 0));
+
+    return ready
+      ? {
+          enabled: true,
+          src: ad.src,
+          attrs: ad.attrs && typeof ad.attrs === "object" ? ad.attrs : {},
+          containerId: typeof ad.containerId === "string" ? ad.containerId : ""
+        }
+      : { enabled: false, src: "", attrs: {}, containerId: "" };
+  };
+
+  return {
+    siteName: settings.siteName,
+    telegramUrl: settings.telegramUrl,
+    camGirlsUrl: settings.camGirlsUrl,
+    ads: {
+      popunder: pick("popunder", false),
+      socialBar: pick("socialBar", false),
+      nativeBanner: pick("nativeBanner", true)
+    }
+  };
+}
+
+/* Per-placement state in one write: enabled flag, script URL, the kept
+   attributes and (native banner only) the container id. */
+export async function writeAdSettings(env, patch) {
+  const statements = [];
+  const push = (field, value) => {
+    const key = SETTINGS_KEYS[field];
+    if (!key) return;
+    statements.push(
+      env.DB
+        .prepare(
+          "INSERT INTO settings (key, value, updated_at) VALUES (?, ?, datetime('now')) " +
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at"
+        )
+        .bind(key, String(value == null ? "" : value))
+    );
+  };
+
+  for (const [slot, value] of Object.entries(patch || {})) {
+    if (!value || typeof value !== "object") continue;
+    const prefix =
+      slot === "popunder" ? "adPopunder" : slot === "socialBar" ? "adSocialBar" : slot === "nativeBanner" ? "adNative" : "";
+    if (!prefix) continue;
+
+    if ("enabled" in value) push(`${prefix}Enabled`, value.enabled ? "1" : "0");
+    if ("src" in value) push(`${prefix}Src`, value.src || "");
+    if ("attrs" in value) push(`${prefix}Attrs`, JSON.stringify(value.attrs || {}));
+    if (slot === "nativeBanner" && "containerId" in value) {
+      push("adNativeContainer", value.containerId || "");
+    }
+  }
+
+  /* One-off cleanup: the old fields stored whole HTML snippets. They are no
+     longer read by anything, so they are removed as soon as an ad is saved. */
+  for (const key of LEGACY_SETTING_KEYS) {
+    statements.push(env.DB.prepare("DELETE FROM settings WHERE key = ?").bind(key));
+  }
+
+  if (statements.length) await env.DB.batch(statements);
+  return readSettings(env);
+}
 
 /* Raw settings access for values the site keeps for itself (the catalogue
    sync stamp, for example) — they are not part of the public settings. */

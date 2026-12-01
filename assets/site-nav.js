@@ -41,6 +41,15 @@
         <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m22 2-7 20-4-9-9-4Z"></path><path d="M22 2 11 13"></path></svg>
       </a>` : "";
 
+  /* The sponsored Cam girls link sits next to Telegram in the top bar of every
+     public page. It is rendered hidden and revealed only once the admin's link
+     has been saved; the CSS keeps it compact (emoji only) under 420px so the
+     header still fits on a 360px screen. */
+  const camLink = `
+      <a class="btn-cam-nav" data-cam-girls href="#" hidden>
+        <span class="btn-cam-nav__icon" aria-hidden="true">🎥</span><span class="btn-cam-nav__label">Cam girls</span>
+      </a>`;
+
   const mobileSearch = homeExtras ? `
     <div class="shell search-mobile" id="search-mobile" hidden>
       <label class="search" for="search-input-mobile">
@@ -57,7 +66,7 @@
     </button>
     <a class="brand" href="/" aria-label="BootyMansion home">
       <span class="brand-logo" role="img" aria-label="BootyMansion"></span>
-    </a>${extras}
+    </a>${extras}${camLink}
   </div>${mobileSearch}
 </header>
 
@@ -100,10 +109,17 @@
       <span class="drawer-label">Library</span>
     </a>
   </nav>
-  <a class="drawer-telegram" data-telegram href="#telegram" style="--icon-step: 5">
-    <svg class="icon drawer-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m22 2-7 20-4-9-9-4Z"></path><path d="M22 2 11 13"></path></svg>
-    <span class="drawer-label">Telegram</span>
-  </a>
+  <div class="drawer-socials">
+    <a class="drawer-telegram" data-telegram href="#telegram" style="--icon-step: 5">
+      <svg class="icon drawer-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m22 2-7 20-4-9-9-4Z"></path><path d="M22 2 11 13"></path></svg>
+      <span class="drawer-label">Telegram</span>
+    </a>
+    <!-- The sponsored Cam girls link: Telegram's pill geometry, rose fill. -->
+    <a class="drawer-telegram drawer-cam" data-cam-girls href="#" hidden style="--icon-step: 6">
+      <span class="drawer-icon drawer-icon--emoji" aria-hidden="true">🎥</span>
+      <span class="drawer-label">Cam girls</span>
+    </a>
+  </div>
 </aside>`;
 
   const holder = document.createElement("div");

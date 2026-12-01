@@ -60,13 +60,9 @@ const svg = (name, cls = "icon") =>
 let SITE_NAME = "BootyMansion";
 let TELEGRAM_URL = "";
 
-/* The same ad configuration the home page uses. At most one slot is mounted
-   on this page, and it never sits next to the player. */
-const AD_CONFIG = {
-  banner: { label: "Advertisement", code: "" },
-  native: { label: "Advertisement", every: 8, code: "" },
-  smartlink: { label: "Sponsored", url: "", code: "" }
-};
+/* Advertisements are configured in /admin (Settings → "Ads and links") and
+   injected by assets/ads.js: at most one native slot on this page, under the
+   title/actions and above "More like this" — never next to the player. */
 
 const API_TIMEOUT = 7000;
 const RELATED_PAGE = 12;
@@ -197,11 +193,9 @@ if (window.Catalogue) {
   if (siteName) SITE_NAME = siteName.slice(0, 60);
   const telegram = clean(settings.telegramUrl);
   if (/^https?:\/\//i.test(telegram)) TELEGRAM_URL = telegram;
-  AD_CONFIG.banner.code = typeof settings.adBannerCode === "string" ? settings.adBannerCode.trim() : "";
-  AD_CONFIG.native.code = typeof settings.adNativeCode === "string" ? settings.adNativeCode.trim() : "";
-  AD_CONFIG.smartlink.code =
-    typeof settings.adSmartlinkCode === "string" ? settings.adSmartlinkCode.trim() : "";
-  if (/^https?:\/\//i.test(clean(settings.adSmartlinkUrl))) AD_CONFIG.smartlink.url = clean(settings.adSmartlinkUrl);
+  /* Sponsored Cam girls link + the three ad placements (loaded by assets/ads.js,
+     which shares this settings response — no extra request). */
+  window.SiteAds?.fromSettings?.(settings);
 }
 
 const rows = Array.isArray(catalogueResult.videos) ? catalogueResult.videos : [];
@@ -511,6 +505,11 @@ function setupActions() {
       telegram.hidden = true;
     }
   }
+
+  /* The sponsored Cam girls button lives beside Telegram. assets/ads.js owns
+     the address; this only makes sure an already-loaded one is painted again
+     now that the actions exist. */
+  try { window.CamGirls?.refresh?.(); } catch (error) { /* cosmetic */ }
 }
 
 /* ---- the related list --------------------------------------------------- */
@@ -844,38 +843,13 @@ function setupInfiniteScroll() {
   }
 }
 
-/* ---- the one ad slot ---------------------------------------------------- */
+/* ---- the native ad slot ------------------------------------------------- */
 
+/* The slot is in the page body between the actions and "More like this", so it
+   is already in the right place in the markup. This only tells assets/ads.js
+   that it exists; that module decides whether an ad is configured at all. */
 function mountAd() {
-  const container = $("#watch-ad");
-  if (!container) return;
-
-  const slot = AD_CONFIG.banner || {};
-  const code = typeof slot.code === "string" ? slot.code.trim() : "";
-  if (!code) {
-    container.hidden = true;
-    container.replaceChildren();
-    return;
-  }
-
-  const label = document.createElement("span");
-  label.className = "ad-slot__label";
-  label.textContent = slot.label || "Advertisement";
-
-  const frame = document.createElement("div");
-  frame.className = "ad-slot__frame";
-  frame.innerHTML = code;
-
-  container.replaceChildren(label, frame);
-  container.hidden = false;
-
-  /* Scripts inserted with innerHTML never run — they are created again here. */
-  frame.querySelectorAll("script").forEach((stale) => {
-    const script = document.createElement("script");
-    for (const attribute of stale.attributes) script.setAttribute(attribute.name, attribute.value);
-    script.textContent = stale.textContent;
-    stale.replaceWith(script);
-  });
+  try { window.SiteAds?.refresh?.(); } catch (error) { /* an ad must never break the page */ }
 }
 
 /* ---- start -------------------------------------------------------------- */

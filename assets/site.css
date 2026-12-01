@@ -2755,3 +2755,144 @@
   padding: 0.4rem 0.9rem;
   font-size: 12px;
 }
+
+/* ============================================================================
+   SPONSORED "CAM GIRLS" LINK + NATIVE AD SLOT
+   ----------------------------------------------------------------------------
+   The Cam girls button sits next to Telegram everywhere Telegram appears. It
+   is a flat #F43F5E rose pill with white text: deliberately different from the
+   Telegram blue, same shape and spacing as the pill beside it. Every one of
+   these elements is rendered hidden and only shown once a link is saved in
+   /admin, so an unconfigured site looks exactly as before.
+   ========================================================================== */
+
+/* ---- top bar (home + every shared-header page) ------------------------- */
+.site-header .btn-cam-nav {
+  display: inline-flex;
+  min-height: 40px;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  gap: 0.35rem;
+  padding: 0 0.8rem;
+  border-radius: 999px;
+  background: #F43F5E; /* flat rose: no gradient, no glow */
+  color: #FFFFFF;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.site-header .btn-cam-nav:hover,
+.site-header .btn-cam-nav:focus-visible { background: #E11D48; color: #FFFFFF; }
+.site-header .btn-cam-nav[hidden] { display: none !important; }
+.site-header .btn-cam-nav__icon { font-size: 14px; line-height: 1; }
+
+/* Narrow phones: the icon alone, so the header never overflows at 360px.
+   The tighter gaps and the slightly smaller lockup apply ONLY while the
+   sponsored button is actually shown — an unconfigured site keeps exactly the
+   header it has today. */
+@media (max-width: 419px) {
+  .site-header .btn-cam-nav { width: 36px; min-width: 36px; height: 36px; min-height: 36px; padding: 0; }
+  .site-header .btn-cam-nav__label { display: none; }
+  .nav-shell:has(.btn-cam-nav:not([hidden])) { gap: 0.35rem; }
+  .site-header .nav-shell:has(.btn-cam-nav:not([hidden])) .brand-logo { --logo-h: 19px; }
+}
+
+/* 420px–559px: the compact pill — label back, but the row is tightened so the
+   two sponsor pills still fit beside the lockup. */
+@media (min-width: 420px) and (max-width: 559px) {
+  .site-header .btn-cam-nav { gap: 0.25rem; padding: 0 0.55rem; font-size: 12px; }
+  .nav-shell:has(.btn-cam-nav:not([hidden])) { gap: 0.3rem; }
+  .site-header .nav-shell:has(.btn-cam-nav:not([hidden])) .brand-logo { --logo-h: 20px; }
+}
+
+/* 320–339px: the tightest phones. Only while the sponsored button is shown. */
+@media (max-width: 339px) {
+  .nav-shell:has(.btn-cam-nav:not([hidden])) { gap: 0.2rem; }
+  .site-header .nav-shell:has(.btn-cam-nav:not([hidden])) .brand-logo { --logo-h: 16px; }
+}
+
+/* Browsers without :has() fall back to the plain compact header: the button is
+   still shown, it just keeps today's spacing. */
+@media (max-width: 340px) {
+  .site-header .btn-cam-nav { width: 32px; min-width: 32px; height: 32px; min-height: 32px; }
+}
+
+/* ---- drawer: same pill geometry as the Telegram row -------------------- */
+.nav-drawer .drawer-socials {
+  display: flex;
+  flex-wrap: wrap;
+  width: 100%;
+  align-items: center;
+  gap: 0.5rem;
+  margin-top: auto;
+  padding-top: 0.5rem;
+}
+.nav-drawer .drawer-socials .drawer-telegram { margin-top: 0; }
+.nav-drawer .drawer-cam {
+  background: #F43F5E;
+  color: #FFFFFF;
+}
+.nav-drawer .drawer-cam:hover { background: #E11D48; color: #FFFFFF; }
+.nav-drawer .drawer-cam .drawer-icon--emoji {
+  width: 16px;
+  height: 16px;
+  flex: 0 0 auto;
+  font-size: 14px;
+  font-style: normal;
+  line-height: 16px;
+  text-align: center;
+}
+.nav-drawer .drawer-cam[hidden] { display: none !important; }
+
+/* ---- footer + watch-page actions: the same pills ----------------------- */
+.footer-socials {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+.footer-cam,
+.btn-cam {
+  background: #F43F5E;
+  color: #FFFFFF;
+  text-decoration: none;
+}
+.footer-cam:hover,
+.btn-cam:hover,
+.footer-cam:focus-visible,
+.btn-cam:focus-visible { background: #E11D48; color: #FFFFFF; }
+.footer-cam__icon,
+.btn-cam__icon { font-size: 14px; line-height: 1; }
+.btn-cam[hidden],
+.footer-cam[hidden] { display: none !important; }
+
+/* ---- native banner slot ------------------------------------------------
+   Reserves 250px before the network renders anything, so inserting the ad can
+   never push the page (or the visitor's scroll position) around. It is taken
+   out of the flow again when no ad is configured, or when the network renders
+   nothing within five seconds. */
+.ad-native-slot {
+  max-width: 728px;
+  /* Empty by default: a slot with no ad reserves nothing at all. The 250px is
+     only applied while an ad is actually mounted. */
+  margin: 1.5rem auto;
+  overflow: hidden;
+}
+
+/* The 250px is an inline style set by assets/ads.js at mount time, so the
+   reserved space exists the moment the script appears: the page cannot grow
+   when the network finishes rendering. */
+.ad-native-slot[hidden] { display: none !important; }
+.ad-native-slot.is-active {
+  display: grid;
+  min-height: 250px;
+  place-items: center;
+}
+.ad-native-slot .ad-native-box { width: 100%; }
+
+/* Wrapper for the network's social-bar loader at the end of <body>. It takes
+   no space of its own; a fixed social bar inside it still shows normally. */
+.ad-socialbar { width: 100%; height: 0; overflow: visible; }
