@@ -422,7 +422,8 @@
 
   .btn-accent:hover { background: var(--accent-flat-hover); }
 
-  /* Telegram actions are Telegram blue with a white plane — in BOTH themes. */
+  /* Telegram actions are Telegram blue with a white plane — in BOTH themes.
+     Still used by every page whose header is not the home one. */
   .btn-telegram-nav {
     height: 40px;
     padding: 0 0.9rem;
@@ -2204,15 +2205,29 @@
 .home-page .site-header .search--desktop { display: none; }
 .home-page .site-header .search-toggle { display: grid; width: 36px; height: 36px; }
 .home-page .site-header .theme-toggle { flex: 0 0 auto; width: 36px; height: 36px; padding: 0; border-radius: 50%; }
-.home-page .site-header .btn-telegram-icon { display: grid; width: 36px; height: 36px; flex: 0 0 auto; place-items: center; padding: 0; border-radius: 50%; }
-.home-page .site-header .btn-telegram-icon .icon { width: 18px; height: 18px; color: #fff; }
 .home-page .site-header .nav-shell > .brand { margin-right: auto; }
+/* The lockup is the one flexible piece in the bar: when the row gets tight
+   (360px with both chat tiles) it gives width away and the logo scales down
+   inside its box instead of pushing the controls off the edge. */
+.home-page .site-header .nav-shell > .brand { flex: 0 1 auto; min-width: 84px; overflow: hidden; }
+.home-page .site-header .brand-logo { max-width: 100%; }
+
+/* The Telegram / Live chat tiles have to line up with the search and theme
+   buttons: the icon centres on the 36px controls and the tiny label tucks in
+   underneath without making the bar any taller (still the 58/62px rhythm). */
+.home-page .site-header .nav-actions { align-items: center; }
 
 @media (min-width: 760px) {
   .home-page .site-header .search--desktop { display: flex; width: auto; max-width: 420px; flex: 1 1 260px; }
   .home-page .site-header .search-toggle { display: none; }
   .home-page .site-header .nav-shell > .brand { margin-right: 0; }
 }
+
+/* The compact tiles belong to the home header only. Every other page renders
+   the plain Telegram pill in its header (as before), so those headers and
+   their height are untouched. */
+.site-header .chip-link { display: none; }
+.home-page .site-header .chip-link { display: flex; }
 
 .home-page .search-mobile { padding: 0 0 0.65rem; }
 .home-page .search-mobile .search { display: flex; width: 100%; min-height: 40px; }
@@ -2757,120 +2772,168 @@
 }
 
 /* ============================================================================
-   SPONSORED "CAM GIRLS" LINK + NATIVE AD SLOT
+   TELEGRAM + "LIVE CHAT" BUTTONS
    ----------------------------------------------------------------------------
-   The Cam girls button sits next to Telegram everywhere Telegram appears. It
-   is a flat #F43F5E rose pill with white text: deliberately different from the
-   Telegram blue, same shape and spacing as the pill beside it. Every one of
-   these elements is rendered hidden and only shown once a link is saved in
-   /admin, so an unconfigured site looks exactly as before.
+   One shape for both: a 36px round icon button with a tiny label centred under
+   it, so the top bar keeps its height and the two sit side by side with the
+   search and theme controls on the same rhythm. Telegram is the site's blue in
+   both themes, Live chat the flat rose accent; both carry a white icon.
+
+   Live chat is sponsored and admin-configured: its markup ships hidden and
+   only appears once a link is saved (assets/ads.js), so an unconfigured site
+   looks exactly as before.
    ========================================================================== */
 
-/* ---- top bar (home + every shared-header page) ------------------------- */
-.site-header .btn-cam-nav {
-  display: inline-flex;
-  min-height: 40px;
+.nav-actions {
+  display: flex;
   flex: 0 0 auto;
   align-items: center;
-  justify-content: center;
-  gap: 0.35rem;
-  padding: 0 0.8rem;
-  border-radius: 999px;
-  background: #F43F5E; /* flat rose: no gradient, no glow */
-  color: #FFFFFF;
-  font-size: 13px;
-  font-weight: 600;
-  line-height: 1;
+  gap: 0.45rem;
+}
+/* Pages that still use the single Telegram pill take no extra gap. */
+.nav-actions--plain { gap: 0; }
+
+/* ---- the icon + label tile --------------------------------------------- */
+.chip-link {
+  display: flex;
+  flex: 0 0 auto;
+  flex-direction: column;
+  align-items: center;
+  gap: 0;
+  /* 36px icon + a 13px label = 49px tall, and the padding widens the whole
+     tile past 44px, so every tap target clears 44px without growing the bar. */
+  padding: 0;
+  min-width: 44px;
+  border-radius: 12px;
+  color: var(--muted);
   text-decoration: none;
+  -webkit-tap-highlight-color: transparent;
+}
+.chip-link[hidden] { display: none !important; }
+.chip-link__icon {
+  display: grid;
+  width: 36px;
+  height: 36px;
+  flex: 0 0 auto;
+  place-items: center;
+  border-radius: 50%;
+  color: #FFFFFF;
+}
+.chip-link__icon .icon { width: 18px; height: 18px; color: #FFFFFF; }
+.chip-link__label {
+  /* Wide enough for "Telegram" / "Live chat" at 10px: never clipped, and the
+     tile is still no wider than the 36px icon plus its padding. */
+  min-width: 52px;
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 1.3;
+  letter-spacing: 0.01em;
+  text-align: center;
   white-space: nowrap;
 }
-.site-header .btn-cam-nav:hover,
-.site-header .btn-cam-nav:focus-visible { background: #E11D48; color: #FFFFFF; }
-.site-header .btn-cam-nav[hidden] { display: none !important; }
-.site-header .btn-cam-nav__icon { font-size: 14px; line-height: 1; }
 
-/* Narrow phones: the icon alone, so the header never overflows at 360px.
-   The tighter gaps and the slightly smaller lockup apply ONLY while the
-   sponsored button is actually shown — an unconfigured site keeps exactly the
-   header it has today. */
+/* Telegram: #229ED9 with a white plane, in both themes. */
+.chip-link--telegram .chip-link__icon { background: var(--tg); }
+.chip-link--telegram:hover .chip-link__icon,
+.chip-link--telegram:focus-visible .chip-link__icon { background: var(--tg-hover); }
+.chip-link--telegram:hover .chip-link__label,
+.chip-link--telegram:focus-visible .chip-link__label { color: var(--text); }
+
+/* Live chat: the flat rose accent, no gradient, no glow. */
+.chip-link--live .chip-link__icon { background: #F43F5E; }
+.chip-link--live:hover .chip-link__icon,
+.chip-link--live:focus-visible .chip-link__icon { background: #E11D48; }
+.chip-link--live:hover .chip-link__label,
+.chip-link--live:focus-visible .chip-link__label { color: var(--text); }
+
+.chip-link:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* Phones: the row is brand + search + theme + Telegram + Live chat, so the
+   gaps between the action items tighten and the lockup (the only flexible
+   piece) shrinks. The icon stays 36px and the label stays under it. */
+@media (max-width: 560px) {
+  .nav-actions { gap: 0.3rem; }
+}
 @media (max-width: 419px) {
-  .site-header .btn-cam-nav { width: 36px; min-width: 36px; height: 36px; min-height: 36px; padding: 0; }
-  .site-header .btn-cam-nav__label { display: none; }
-  /* The row has to hold one more 36px pill: the gap tightens first, and the
-     lockup (the only thing that can shrink) gives way after that, so the
-     button is never pushed past the right edge. */
-  .nav-shell:has(.btn-cam-nav:not([hidden])) { gap: 0.3rem; }
-  .site-header .nav-shell:has(.btn-cam-nav:not([hidden])) .brand-logo { --logo-h: 17px; }
+  .nav-actions { gap: 0.25rem; }
+  /* The label is allowed to run the full tile width here, so "Telegram" and
+     "Live chat" stay whole; only the gaps and the lockup give space away. */
+  .chip-link { min-width: 40px; }
+  .chip-link__label { min-width: 0; font-size: 9.5px; }
+  .home-page .site-header .brand-logo { --logo-h: 22px; }
+}
+@media (max-width: 359px) {
+  .nav-actions { gap: 0.15rem; }
+  .home-page .site-header .brand-logo { --logo-h: 18px; }
+  /* Very narrow phones (320-359px): the lockup gives up the last of its width
+     so the two chat tiles stay whole on the row. */
+  .home-page .site-header .nav-shell > .brand { min-width: 60px; }
 }
 
-/* 420px–559px: the compact pill — label back, but the row is tightened so the
-   two sponsor pills still fit beside the lockup. */
-@media (min-width: 420px) and (max-width: 559px) {
-  .site-header .btn-cam-nav { gap: 0.25rem; padding: 0 0.55rem; font-size: 12px; }
-  .nav-shell:has(.btn-cam-nav:not([hidden])) { gap: 0.3rem; }
-  .site-header .nav-shell:has(.btn-cam-nav:not([hidden])) .brand-logo { --logo-h: 20px; }
-}
-
-/* 320–339px: the tightest phones. Only while the sponsored button is shown. */
-@media (max-width: 339px) {
-  .nav-shell:has(.btn-cam-nav:not([hidden])) { gap: 0.15rem; }
-  .site-header .nav-shell:has(.btn-cam-nav:not([hidden])) .brand-logo { --logo-h: 12px; }
-}
-
-/* Browsers without :has() fall back to the plain compact header: the button is
-   still shown, it just keeps today's spacing. */
-@media (max-width: 340px) {
-  .site-header .btn-cam-nav { width: 32px; min-width: 32px; height: 32px; min-height: 32px; }
-}
-
-/* ---- drawer: same pill geometry as the Telegram row -------------------- */
+/* ---- hamburger drawer: two equal tiles, icon above label --------------- */
 .nav-drawer .drawer-socials {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.6rem;
   width: 100%;
-  align-items: center;
-  gap: 0.5rem;
   margin-top: auto;
-  padding-top: 0.5rem;
+  padding-top: 0.75rem;
 }
-.nav-drawer .drawer-socials .drawer-telegram { margin-top: 0; }
-.nav-drawer .drawer-cam {
-  background: #F43F5E;
-  color: #FFFFFF;
-}
-.nav-drawer .drawer-cam:hover { background: #E11D48; color: #FFFFFF; }
-.nav-drawer .drawer-cam .drawer-icon--emoji {
-  width: 16px;
-  height: 16px;
-  flex: 0 0 auto;
-  font-size: 14px;
-  font-style: normal;
-  line-height: 16px;
-  text-align: center;
-}
-.nav-drawer .drawer-cam[hidden] { display: none !important; }
-
-/* ---- footer + watch-page actions: the same pills ----------------------- */
-.footer-socials {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.5rem;
-}
-.footer-cam,
-.btn-cam {
-  background: #F43F5E;
-  color: #FFFFFF;
+/* grid-template-rows: auto auto keeps the two tiles the same height and
+   stops the label from stretching the box (the drawer is a flex column, so
+   without it a row-track would grow to fill the panel). */
+.nav-drawer .drawer-tile {
+  display: grid;
+  min-height: 64px;
+  grid-template-rows: auto auto;
+  justify-items: center;
+  align-content: center;
+  gap: 0.3rem;
+  padding: 0.55rem 0.2rem;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--tint);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
   text-decoration: none;
 }
-.footer-cam:hover,
-.btn-cam:hover,
-.footer-cam:focus-visible,
-.btn-cam:focus-visible { background: #E11D48; color: #FFFFFF; }
-.footer-cam__icon,
-.btn-cam__icon { font-size: 14px; line-height: 1; }
-.btn-cam[hidden],
-.footer-cam[hidden] { display: none !important; }
+.nav-drawer .drawer-tile[hidden] { display: none !important; }
+.nav-drawer .drawer-tile__icon {
+  display: grid;
+  width: 36px;
+  height: 36px;
+  place-items: center;
+  border-radius: 50%;
+  color: #FFFFFF;
+}
+.nav-drawer .drawer-tile__icon .icon { width: 18px; height: 18px; color: #FFFFFF; }
+/* Labels stay on one line at every drawer width ("Live chat" just fits). */
+.nav-drawer .drawer-tile__label {
+  max-width: 100%;
+  overflow: hidden;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.2;
+  text-align: center;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.nav-drawer .drawer-tile--telegram .drawer-tile__icon { background: var(--tg); }
+.nav-drawer .drawer-tile--live .drawer-tile__icon { background: #F43F5E; }
+.nav-drawer .drawer-tile--telegram:hover,
+.nav-drawer .drawer-tile--telegram:focus-visible { border-color: var(--tg); }
+.nav-drawer .drawer-tile--live:hover,
+.nav-drawer .drawer-tile--live:focus-visible { border-color: #F43F5E; }
+.nav-drawer .drawer-tile:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* The drawer's icon animation: one quick spin when the drawer opens, in the
+   same order as the rows above. */
+.nav-drawer.is-open .drawer-tile__icon .icon {
+  animation: drawer-icon-spin 450ms ease-out backwards;
+  animation-delay: calc(var(--icon-step, 0) * 40ms);
+}
 
 /* ---- native banner slot ------------------------------------------------
    Reserves 250px before the network renders anything, so inserting the ad can

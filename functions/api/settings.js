@@ -3,7 +3,7 @@
    PUT /api/settings – admin update (session required)
 
    The public payload is exactly `{ settings: publicSettings(...) }`: site name,
-   Telegram link, the Cam girls link and the three ad placements. Nothing else
+   Telegram link, the Live chat link and the three ad placements. Nothing else
    from the admin panel is ever returned here.
 
    Cache: at most 60 seconds, at the edge and in the browser (SETTINGS_CACHE in
@@ -122,8 +122,9 @@ export async function onRequestPut({ request, env }) {
   if (telegram && telegram.error) return fail(telegram.error, 422);
   if (telegram) patch.telegramUrl = telegram.value;
 
-  /* The Cam girls button opens an external, sponsored page: https only. */
-  const camGirls = urlField(body, "camGirlsUrl", "Cam girls link", { httpsOnly: true });
+  /* The Live chat button opens an external, sponsored page: https only. The
+     stored key and field name are unchanged, so a saved link keeps working. */
+  const camGirls = urlField(body, "camGirlsUrl", "Live chat link", { httpsOnly: true });
   if (camGirls && camGirls.error) return fail(camGirls.error, 422);
   if (camGirls) patch.camGirlsUrl = camGirls.value;
 

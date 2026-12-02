@@ -638,7 +638,7 @@
             </div>
           </div>
 
-          <!-- Ads and links: the sponsored Cam girls button plus the three ad
+          <!-- Ads and links: the sponsored Live chat button plus the three ad
                placements. Every field is saved on its own, so one bad snippet
                never blocks the rest. Nothing here is hardcoded in the site. -->
           <div class="panel" id="ads-links-panel">
@@ -651,9 +651,9 @@
             </p>
 
             <div class="field">
-              <label for="cam-girls-url">Cam girls link</label>
+              <label for="cam-girls-url">Live chat link</label>
               <input id="cam-girls-url" type="url" placeholder="https://…">
-              <p class="hint">Shows the “🎥 Cam girls” button in the top bar, the menu and the footer. Leave empty to hide it everywhere.</p>
+              <p class="hint">Shows the “Live chat” button in the home page top bar and in the menu. Leave empty to hide it everywhere.</p>
             </div>
 
             <div class="ad-card" data-ad-slot="popunder">
@@ -2464,7 +2464,7 @@
             siteName: $("#site-name").value.trim(),
             telegramUrl: $("#telegram-url").value.trim(),
             botFeedUrl: $("#bot-feed-url").value.trim(),
-            /* The Cam girls link and the three ad placements have their own
+            /* The Live chat link and the three ad placements have their own
                Save/Clear buttons, so this one never overwrites them. */
             camGirlsUrl: $("#cam-girls-url").value.trim()
           }
