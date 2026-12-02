@@ -2074,22 +2074,24 @@
       nativeBanner: { code: "#native-code", enabled: "#native-enabled", status: "#native-status" }
     };
 
-    function adPreview(ad) {
-      const attrs = [];
-      if (ad.attrs && ad.attrs["data-cfasync"]) attrs.push(`data-cfasync="${ad.attrs["data-cfasync"]}"`);
-      if (ad.attrs && ad.attrs.async !== undefined) attrs.push("async");
-      if (ad.attrs && ad.attrs.fetchpriority) attrs.push(`fetchpriority="${ad.attrs.fetchpriority}"`);
-      /* The closing tag is split from its "<" so this inline block does not
-         end in the middle of a template literal. */
-      const script = `<script src="${ad.src}"${attrs.length ? " " + attrs.join(" ") : ""}><` + "/script>";
-      return ad.containerId ? `${script}\n<div id="${ad.containerId}"></div>` : script;
+    /* The status line names what the SERVER actually stored: the script address
+       first, then the attributes and the container that were kept with it. The
+       pasted snippet itself is never echoed back as markup. */
+    function adDetails(ad) {
+      const kept = [];
+      const attrs = (ad && ad.attrs) || {};
+      if (attrs.async !== undefined) kept.push("async");
+      if (attrs["data-cfasync"] !== undefined) kept.push(`data-cfasync="${attrs["data-cfasync"]}"`);
+      if (attrs.fetchpriority) kept.push(`fetchpriority="${attrs.fetchpriority}"`);
+      if (ad && ad.containerId) kept.push(`container #${ad.containerId}`);
+      return kept.join(", ");
     }
 
     function adStatusText(ad) {
       if (!ad || !ad.src) return "Nothing set, ad is off";
-      const preview = adPreview(ad);
-      if (ad.enabled) return `Detected script: ${preview} — live on the site`;
-      return `Detected script: ${preview} — saved but disabled`;
+      const details = adDetails(ad);
+      const where = ad.enabled ? "enabled" : "saved but disabled";
+      return `Detected script: ${ad.src}${details ? ` (${details})` : ""} — ${where}`;
     }
 
     function fillAds(ads) {
@@ -2145,6 +2147,7 @@
         fillAds(state.settings && state.settings.ads);
         const ad = ((state.settings || {}).ads || {})[slot] || {};
         if (status) {
+          /* The saved address, written as clearly as the panel's own text. */
           status.replaceChildren();
           status.appendChild(document.createTextNode(adStatusText(ad)));
           status.classList.toggle("is-ok", Boolean(ad.enabled && ad.src));

@@ -2796,8 +2796,11 @@
 @media (max-width: 419px) {
   .site-header .btn-cam-nav { width: 36px; min-width: 36px; height: 36px; min-height: 36px; padding: 0; }
   .site-header .btn-cam-nav__label { display: none; }
-  .nav-shell:has(.btn-cam-nav:not([hidden])) { gap: 0.35rem; }
-  .site-header .nav-shell:has(.btn-cam-nav:not([hidden])) .brand-logo { --logo-h: 19px; }
+  /* The row has to hold one more 36px pill: the gap tightens first, and the
+     lockup (the only thing that can shrink) gives way after that, so the
+     button is never pushed past the right edge. */
+  .nav-shell:has(.btn-cam-nav:not([hidden])) { gap: 0.3rem; }
+  .site-header .nav-shell:has(.btn-cam-nav:not([hidden])) .brand-logo { --logo-h: 17px; }
 }
 
 /* 420px–559px: the compact pill — label back, but the row is tightened so the
@@ -2810,8 +2813,8 @@
 
 /* 320–339px: the tightest phones. Only while the sponsored button is shown. */
 @media (max-width: 339px) {
-  .nav-shell:has(.btn-cam-nav:not([hidden])) { gap: 0.2rem; }
-  .site-header .nav-shell:has(.btn-cam-nav:not([hidden])) .brand-logo { --logo-h: 16px; }
+  .nav-shell:has(.btn-cam-nav:not([hidden])) { gap: 0.15rem; }
+  .site-header .nav-shell:has(.btn-cam-nav:not([hidden])) .brand-logo { --logo-h: 12px; }
 }
 
 /* Browsers without :has() fall back to the plain compact header: the button is
