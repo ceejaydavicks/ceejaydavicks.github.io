@@ -62,6 +62,8 @@
   <script defer src="/assets/frame-fallback.js"></script>
   <script defer src="/assets/video-rules.js"></script>
   <script defer src="/assets/site-nav.js"></script>
+  <!-- Sponsored Cam girls link + the three admin-configured ad placements. -->
+  <script defer src="/assets/ads.js"></script>
   <link rel="stylesheet" href="/assets/site.css">
   <link rel="stylesheet" href="/assets/watch.css">
 </head>
@@ -111,10 +113,18 @@
             <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m22 2-7 20-4-9-9-4Z"></path><path d="M22 2 11 13"></path></svg>
             <span>Telegram</span>
           </a>
+          <!-- Sponsored; hidden until a Cam girls link is saved in /admin. -->
+          <a class="btn btn-cam" data-cam-girls href="#" hidden>
+            <span class="btn-cam__icon" aria-hidden="true">🎥</span><span>Cam girls</span>
+          </a>
         </div>
 
         <p class="watch__note" id="watch-note" role="status" aria-live="polite"></p>
     </section>
+
+    <!-- Native banner: under the title/actions and above "More like this",
+         never next to or inside the player. One slot, 250px reserved. -->
+    <div class="ad-slot ad-native-slot" id="ad-native-slot" data-ad-native hidden></div>
 
     <section class="watch__related" id="related-section" aria-labelledby="related-title">
       <h2 id="related-title">More like this</h2>
@@ -122,9 +132,6 @@
       <div class="grid-feed" id="related-grid"></div>
       <div id="related-sentinel" aria-hidden="true"></div>
     </section>
-
-    <!-- At most one ad on this page, and never right next to the player. -->
-    <div class="ad-slot" id="watch-ad" hidden></div>
   </main>
 
   <footer class="site-footer">
@@ -140,6 +147,12 @@
           <a href="/#shorts">Shorts</a>
           <a href="/#feed">Feed</a>
         </nav>
+
+        <div class="footer-socials">
+          <a class="footer-telegram" data-telegram href="#telegram"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m22 2-7 20-4-9-9-4Z"></path><path d="M22 2 11 13"></path></svg><span>Telegram</span></a>
+          <!-- Sponsored; hidden until a Cam girls link is saved in /admin. -->
+          <a class="footer-telegram footer-cam" data-cam-girls href="#" hidden><span class="footer-cam__icon" aria-hidden="true">🎥</span><span>Cam girls</span></a>
+        </div>
 
         <span class="footer-badge">18+ only</span>
       </div>

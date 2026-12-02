@@ -30,6 +30,7 @@ const VERSION_RE = /^[0-9a-f]{7,40}$/i;
    are published as static assets; production normally never needs this list
    because CF_PAGES_COMMIT_SHA is present. */
 const VERSIONED_FILES = [
+  "/assets/ads.js",
   "/assets/age-gate.js",
   "/assets/catalogue.js",
   "/assets/frame-fallback.js",

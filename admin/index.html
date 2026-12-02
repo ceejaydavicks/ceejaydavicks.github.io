@@ -485,6 +485,26 @@
     .panel h2 { margin: 0 0 0.25rem; font-size: 14px; }
     .panel > p { margin: 0 0 1rem; color: var(--quiet); font-size: 12px; }
 
+    /* ---------- ads and links ---------- */
+    .ad-card {
+      margin-top: 0.9rem;
+      padding: 0.9rem 1rem 1rem;
+      border: 1px solid var(--line);
+      border-radius: 14px;
+      background: var(--panel-2);
+    }
+    .ad-card__head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.5rem; margin-bottom: 0.6rem; }
+    .ad-card__head h3 { margin: 0; font-size: 13px; letter-spacing: -0.01em; }
+    .ad-card textarea { min-height: 76px; }
+    .ad-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 0.6rem; }
+    .ad-status { margin: 0.55rem 0 0; color: var(--quiet); font-size: 11.5px; line-height: 1.5; }
+    .ad-status.is-ok { color: var(--ok); }
+    .ad-status.is-error { color: var(--danger); font-weight: 600; }
+    .ad-status code { color: var(--text); font-size: 11px; word-break: break-all; }
+    /* Small labelled switch next to each placement's title. */
+    .switch { display: inline-flex; align-items: center; gap: 0.4rem; margin: 0; color: var(--text); font-size: 12px; font-weight: 500; cursor: pointer; }
+    .switch input { width: 16px; height: 16px; margin: 0; accent-color: #F43F5E; }
+
     /* ---------- misc ---------- */
     .empty {
       padding: 2rem 1rem;
@@ -618,25 +638,73 @@
             </div>
           </div>
 
-          <div class="panel">
-            <h2>Ad slots</h2>
-            <p>Paste each network's snippet. An empty slot is removed from the page completely. At most three slots are supported.</p>
+          <!-- Ads and links: the sponsored Cam girls button plus the three ad
+               placements. Every field is saved on its own, so one bad snippet
+               never blocks the rest. Nothing here is hardcoded in the site. -->
+          <div class="panel" id="ads-links-panel">
+            <h2>Ads and links</h2>
+            <p>
+              Paste each network's full snippet, or just its script address. Only the first
+              https:// script address is kept (plus <code>async</code>,
+              <code>data-cfasync="false"</code> and <code>fetchpriority</code> if the snippet has
+              them) and the native banner's container id. Inline code is never stored or run.
+            </p>
 
             <div class="field">
-              <label for="ad-banner">Banner code (between Shorts and Trending)</label>
-              <textarea id="ad-banner" spellcheck="false" placeholder="&lt;script …&gt;"></textarea>
+              <label for="cam-girls-url">Cam girls link</label>
+              <input id="cam-girls-url" type="url" placeholder="https://…">
+              <p class="hint">Shows the “🎥 Cam girls” button in the top bar, the menu and the footer. Leave empty to hide it everywhere.</p>
             </div>
-            <div class="field">
-              <label for="ad-native">Native card code (inside the feed)</label>
-              <textarea id="ad-native" spellcheck="false" placeholder="&lt;script …&gt;"></textarea>
+
+            <div class="ad-card" data-ad-slot="popunder">
+              <div class="ad-card__head">
+                <h3>Popunder</h3>
+                <label class="switch">
+                  <input type="checkbox" id="popunder-enabled">
+                  <span>Enabled</span>
+                </label>
+              </div>
+              <label for="popunder-code">Popunder code</label>
+              <textarea id="popunder-code" spellcheck="false" placeholder="&lt;script src=&quot;https://…&quot;&gt;&lt;/script&gt; or just https://…"></textarea>
+              <p class="ad-status" id="popunder-status" data-ad-status>Nothing set, ad is off</p>
+              <div class="ad-actions">
+                <button class="btn btn--small" type="button" id="popunder-save" data-ad-save="popunder">Save</button>
+                <button class="btn btn--ghost btn--small" type="button" id="popunder-clear" data-ad-clear="popunder">Clear</button>
+              </div>
             </div>
-            <div class="field">
-              <label for="ad-smartlink-url">Smartlink URL (Sponsored card)</label>
-              <input id="ad-smartlink-url" type="url" placeholder="https://…">
+
+            <div class="ad-card" data-ad-slot="socialBar">
+              <div class="ad-card__head">
+                <h3>Social bar</h3>
+                <label class="switch">
+                  <input type="checkbox" id="socialbar-enabled">
+                  <span>Enabled</span>
+                </label>
+              </div>
+              <label for="socialbar-code">Social bar code</label>
+              <textarea id="socialbar-code" spellcheck="false" placeholder="&lt;script src=&quot;https://…&quot;&gt;&lt;/script&gt; or just https://…"></textarea>
+              <p class="ad-status" id="socialbar-status" data-ad-status>Nothing set, ad is off</p>
+              <div class="ad-actions">
+                <button class="btn btn--small" type="button" id="socialbar-save" data-ad-save="socialBar">Save</button>
+                <button class="btn btn--ghost btn--small" type="button" id="socialbar-clear" data-ad-clear="socialBar">Clear</button>
+              </div>
             </div>
-            <div class="field">
-              <label for="ad-smartlink-code">Smartlink code (optional, replaces the text card)</label>
-              <textarea id="ad-smartlink-code" spellcheck="false" placeholder="&lt;script …&gt;"></textarea>
+
+            <div class="ad-card" data-ad-slot="nativeBanner">
+              <div class="ad-card__head">
+                <h3>Native banner</h3>
+                <label class="switch">
+                  <input type="checkbox" id="native-enabled">
+                  <span>Enabled</span>
+                </label>
+              </div>
+              <label for="native-code">Native banner code</label>
+              <textarea id="native-code" spellcheck="false" placeholder="&lt;script src=&quot;https://…&quot;&gt;&lt;/script&gt; and &lt;div id=&quot;container_…&quot;&gt;&lt;/div&gt;"></textarea>
+              <p class="ad-status" id="native-status" data-ad-status>Nothing set, ad is off</p>
+              <div class="ad-actions">
+                <button class="btn btn--small" type="button" id="native-save" data-ad-save="nativeBanner">Save</button>
+                <button class="btn btn--ghost btn--small" type="button" id="native-clear" data-ad-clear="nativeBanner">Clear</button>
+              </div>
             </div>
           </div>
 
@@ -1973,7 +2041,10 @@
     /* ---------------------------------------------------------------- */
     async function loadSettings() {
       try {
-        const data = await api("/api/settings");
+        /* ?admin=1 asks for the authenticated, uncached copy of the settings,
+           so the panel always shows what was just saved (the public copy is
+           edge-cached for at most a minute on purpose). */
+        const data = await api("/api/settings?admin=1");
         state.settings = data.settings || {};
         fillSettings(state.settings);
       } catch (error) {
@@ -1985,13 +2056,126 @@
       $("#site-name").value = settings.siteName || "";
       $("#telegram-url").value = settings.telegramUrl || "";
       $("#bot-feed-url").value = settings.botFeedUrl || "";
-      $("#ad-banner").value = settings.adBannerCode || "";
-      $("#ad-native").value = settings.adNativeCode || "";
-      $("#ad-smartlink-url").value = settings.adSmartlinkUrl || "";
-      $("#ad-smartlink-code").value = settings.adSmartlinkCode || "";
+      $("#cam-girls-url").value = settings.camGirlsUrl || "";
+      fillAds(settings.ads);
       $("#brand-name").textContent = settings.siteName || "Admin";
       document.title = `${settings.siteName || "Admin"} · Admin`;
     }
+
+    /* ---------------------------------------------------------------- */
+    /* ads and links                                                    */
+    /* ---------------------------------------------------------------- */
+    /* Server-side parsing means the panel must never echo a snippet back as
+       HTML. It shows what the server actually stored, as a plain-text preview
+       rebuilt from the saved URL and its kept attributes. */
+    const AD_FIELDS = {
+      popunder: { code: "#popunder-code", enabled: "#popunder-enabled", status: "#popunder-status" },
+      socialBar: { code: "#socialbar-code", enabled: "#socialbar-enabled", status: "#socialbar-status" },
+      nativeBanner: { code: "#native-code", enabled: "#native-enabled", status: "#native-status" }
+    };
+
+    /* The status line names what the SERVER actually stored: the script address
+       first, then the attributes and the container that were kept with it. The
+       pasted snippet itself is never echoed back as markup. */
+    function adDetails(ad) {
+      const kept = [];
+      const attrs = (ad && ad.attrs) || {};
+      if (attrs.async !== undefined) kept.push("async");
+      if (attrs["data-cfasync"] !== undefined) kept.push(`data-cfasync="${attrs["data-cfasync"]}"`);
+      if (attrs.fetchpriority) kept.push(`fetchpriority="${attrs.fetchpriority}"`);
+      if (ad && ad.containerId) kept.push(`container #${ad.containerId}`);
+      return kept.join(", ");
+    }
+
+    function adStatusText(ad) {
+      if (!ad || !ad.src) return "Nothing set, ad is off";
+      const details = adDetails(ad);
+      const where = ad.enabled ? "enabled" : "saved but disabled";
+      return `Detected script: ${ad.src}${details ? ` (${details})` : ""} — ${where}`;
+    }
+
+    function fillAds(ads) {
+      const placements = (ads && typeof ads === "object" && ads) || {};
+      Object.entries(AD_FIELDS).forEach(([slot, field]) => {
+        const ad = placements[slot] || {};
+        const status = $(field.status);
+        const enabled = $(field.enabled);
+        if (status) {
+          status.replaceChildren();
+          // A caret container keeps the URL readable without pasting any markup.
+          const label = document.createElement("span");
+          label.textContent = adStatusText(ad);
+          status.appendChild(label);
+          status.classList.toggle("is-ok", Boolean(ad.enabled && ad.src));
+          status.classList.remove("is-error");
+        }
+        if (enabled) enabled.checked = Boolean(ad.enabled);
+        // An empty box: the snippet is never re-displayed as HTML.
+        const box = $(field.code);
+        if (box && !box.dataset.dirty) box.value = "";
+      });
+    }
+
+    /* One placement at a time: the shared Save button does not touch these, so
+       a bad snippet in one box can never block the others. */
+    async function saveAdSlot(slot, { clear = false, quiet = false } = {}) {
+      const field = AD_FIELDS[slot];
+      if (!field) return;
+      const status = $(field.status);
+      const box = $(field.code);
+      const toggle = $(field.enabled);
+      const button = clear
+        ? document.querySelector(`[data-ad-clear="${slot}"]`)
+        : document.querySelector(`[data-ad-save="${slot}"]`);
+
+      if (status) {
+        status.classList.remove("is-ok", "is-error");
+        status.textContent = clear ? "Clearing…" : "Saving…";
+      }
+      if (button) button.disabled = true;
+
+      const body = { ads: {} };
+      body.ads[slot] = clear
+        ? { code: "", enabled: false }
+        : { code: box ? box.value : "", enabled: Boolean(toggle && toggle.checked) };
+
+      try {
+        const data = await api("/api/settings", { method: "PUT", body });
+        state.settings = data.settings || state.settings;
+        if (clear && box) { box.value = ""; box.dataset.dirty = ""; }
+        if (!clear && box) box.dataset.dirty = "";
+        fillAds(state.settings && state.settings.ads);
+        const ad = ((state.settings || {}).ads || {})[slot] || {};
+        if (status) {
+          /* The saved address, written as clearly as the panel's own text. */
+          status.replaceChildren();
+          status.appendChild(document.createTextNode(adStatusText(ad)));
+          status.classList.toggle("is-ok", Boolean(ad.enabled && ad.src));
+          status.classList.remove("is-error");
+        }
+        if (!quiet) toast(clear ? "Ad cleared" : "Ad saved");
+      } catch (error) {
+        if (status) {
+          status.textContent = error.message || "Could not save that ad code.";
+          status.classList.add("is-error");
+          status.classList.remove("is-ok");
+        }
+        /* Nothing was stored, so the switch must not claim otherwise: it goes
+           back to what the server still has. */
+        const stored = (((state.settings || {}).ads || {})[slot]) || {};
+        if (toggle) toggle.checked = Boolean(stored.enabled);
+        if (error.message !== "Unauthorized") toast(error.message, true);
+      } finally {
+        if (button) button.disabled = false;
+      }
+    }
+
+    Object.entries(AD_FIELDS).forEach(([slot, field]) => {
+      const box = $(field.code);
+      if (box) box.addEventListener("input", () => { box.dataset.dirty = "1"; });
+      document.querySelector(`[data-ad-save="${slot}"]`)?.addEventListener("click", () => saveAdSlot(slot));
+      document.querySelector(`[data-ad-clear="${slot}"]`)?.addEventListener("click", () => saveAdSlot(slot, { clear: true }));
+    });
 
     /* ---------------------------------------------------------------- */
     /* events                                                           */
@@ -2280,10 +2464,9 @@
             siteName: $("#site-name").value.trim(),
             telegramUrl: $("#telegram-url").value.trim(),
             botFeedUrl: $("#bot-feed-url").value.trim(),
-            adBannerCode: $("#ad-banner").value,
-            adNativeCode: $("#ad-native").value,
-            adSmartlinkUrl: $("#ad-smartlink-url").value.trim(),
-            adSmartlinkCode: $("#ad-smartlink-code").value
+            /* The Cam girls link and the three ad placements have their own
+               Save/Clear buttons, so this one never overwrites them. */
+            camGirlsUrl: $("#cam-girls-url").value.trim()
           }
         });
         state.settings = data.settings;

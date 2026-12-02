@@ -11,7 +11,10 @@
 
 export const FEED_CACHE = "public, max-age=30, stale-while-revalidate=300";
 export const DETAIL_CACHE = "public, max-age=60, stale-while-revalidate=600";
-export const SETTINGS_CACHE = "public, max-age=60, stale-while-revalidate=600";
+/* Settings carry the Cam girls link and the three ad placements, so a saved
+   change has to be live within a minute — both at the edge and in the browser.
+   `must-revalidate` keeps a shared cache from serving a stale copy anyway. */
+export const SETTINGS_CACHE = "public, max-age=60, must-revalidate";
 
 export function cacheApi() {
   try {
