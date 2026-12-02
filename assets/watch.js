@@ -193,8 +193,8 @@ if (window.Catalogue) {
   if (siteName) SITE_NAME = siteName.slice(0, 60);
   const telegram = clean(settings.telegramUrl);
   if (/^https?:\/\//i.test(telegram)) TELEGRAM_URL = telegram;
-  /* Sponsored Cam girls link + the three ad placements (loaded by assets/ads.js,
-     which shares this settings response — no extra request). */
+  /* The three ad placements (loaded by assets/ads.js, which shares this
+     settings response — no extra request). */
   window.SiteAds?.fromSettings?.(settings);
 }
 
@@ -506,10 +506,6 @@ function setupActions() {
     }
   }
 
-  /* The sponsored Cam girls button lives beside Telegram. assets/ads.js owns
-     the address; this only makes sure an already-loaded one is painted again
-     now that the actions exist. */
-  try { window.CamGirls?.refresh?.(); } catch (error) { /* cosmetic */ }
 }
 
 /* ---- the related list --------------------------------------------------- */

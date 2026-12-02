@@ -37,17 +37,21 @@
         <svg class="icon theme-icon theme-icon--sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4.2"></circle><path d="M12 2.6v2.2M12 19.2v2.2M2.6 12h2.2M19.2 12h2.2M5.3 5.3l1.6 1.6M17.1 17.1l1.6 1.6M18.7 5.3l-1.6 1.6M6.9 17.1l1.6 1.6"></path></svg>
         <svg class="icon theme-icon theme-icon--moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.6 14.4A8.6 8.6 0 0 1 9.6 3.4a8.6 8.6 0 1 0 11 11Z"></path></svg>
       </button>
-      <a class="btn btn-telegram-nav btn-telegram-icon" data-telegram href="#telegram" aria-label="Open Telegram" title="Telegram">
-        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m22 2-7 20-4-9-9-4Z"></path><path d="M22 2 11 13"></path></svg>
+      <a class="chip-link chip-link--telegram" data-telegram href="#telegram" aria-label="Open Telegram">
+        <span class="chip-link__icon"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m22 2-7 20-4-9-9-4Z"></path><path d="M22 2 11 13"></path></svg></span>
+        <span class="chip-link__label">Telegram</span>
+      </a>
+      <a class="chip-link chip-link--live" data-cam-girls href="#" hidden aria-label="Live chat (sponsored)">
+        <span class="chip-link__icon"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 11.5a8.5 8.5 0 0 1-12.6 7.4L3.5 20l1.2-4.2A8.5 8.5 0 1 1 20.5 11.5Z"></path><path d="M8.6 11.5h.01M12 11.5h.01M15.4 11.5h.01"></path></svg></span>
+        <span class="chip-link__label">Live chat</span>
       </a>` : "";
 
-  /* The sponsored Cam girls link sits next to Telegram in the top bar of every
-     public page. It is rendered hidden and revealed only once the admin's link
-     has been saved; the CSS keeps it compact (emoji only) under 420px so the
-     header still fits on a 360px screen. */
-  const camLink = `
-      <a class="btn-cam-nav" data-cam-girls href="#" hidden>
-        <span class="btn-cam-nav__icon" aria-hidden="true">🎥</span><span class="btn-cam-nav__label">Cam girls</span>
+  /* Other public pages keep their existing Telegram pill — only the home
+     header takes the compact icon + label tiles, and only home shows the
+     sponsored one. */
+  const plainTelegram = `
+      <a class="btn btn-telegram-nav btn-telegram-icon" data-telegram href="#telegram" aria-label="Open Telegram" title="Telegram">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m22 2-7 20-4-9-9-4Z"></path><path d="M22 2 11 13"></path></svg>
       </a>`;
 
   const mobileSearch = homeExtras ? `
@@ -66,7 +70,8 @@
     </button>
     <a class="brand" href="/" aria-label="BootyMansion home">
       <span class="brand-logo" role="img" aria-label="BootyMansion"></span>
-    </a>${extras}${camLink}
+    </a>
+    <div class="nav-actions${homeExtras ? "" : " nav-actions--plain"}">${homeExtras ? extras : plainTelegram}</div>
   </div>${mobileSearch}
 </header>
 
@@ -109,15 +114,16 @@
       <span class="drawer-label">Library</span>
     </a>
   </nav>
+  <!-- Two equal tiles at the bottom of the drawer: icon on top, label under
+       it. The Live chat tile is revealed only once a link is saved in /admin. -->
   <div class="drawer-socials">
-    <a class="drawer-telegram" data-telegram href="#telegram" style="--icon-step: 5">
-      <svg class="icon drawer-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m22 2-7 20-4-9-9-4Z"></path><path d="M22 2 11 13"></path></svg>
-      <span class="drawer-label">Telegram</span>
+    <a class="drawer-tile drawer-tile--telegram" data-telegram href="#telegram" style="--icon-step: 5">
+      <span class="drawer-tile__icon"><svg class="icon drawer-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m22 2-7 20-4-9-9-4Z"></path><path d="M22 2 11 13"></path></svg></span>
+      <span class="drawer-tile__label">Telegram</span>
     </a>
-    <!-- The sponsored Cam girls link: Telegram's pill geometry, rose fill. -->
-    <a class="drawer-telegram drawer-cam" data-cam-girls href="#" hidden style="--icon-step: 6">
-      <span class="drawer-icon drawer-icon--emoji" aria-hidden="true">🎥</span>
-      <span class="drawer-label">Cam girls</span>
+    <a class="drawer-tile drawer-tile--live" data-cam-girls href="#" hidden style="--icon-step: 6" aria-label="Live chat (sponsored)">
+      <span class="drawer-tile__icon"><svg class="icon drawer-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 11.5a8.5 8.5 0 0 1-12.6 7.4L3.5 20l1.2-4.2A8.5 8.5 0 1 1 20.5 11.5Z"></path><path d="M8.6 11.5h.01M12 11.5h.01M15.4 11.5h.01"></path></svg></span>
+      <span class="drawer-tile__label">Live chat</span>
     </a>
   </div>
 </aside>`;

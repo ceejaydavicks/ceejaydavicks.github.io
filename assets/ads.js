@@ -1,13 +1,13 @@
 /* ============================================================================
-   CAM GIRLS BUTTON + THE THREE AD PLACEMENTS
+   LIVE CHAT BUTTON + THE THREE AD PLACEMENTS
    ----------------------------------------------------------------------------
    Loaded on every public page as a classic (defer) script, after
    assets/catalogue.js. It owns two things only:
 
-   1. The sponsored "🎥 Cam girls" link everywhere a Telegram button exists
-      (top bar, drawer, footer, watch page actions). The address comes from the
-      admin panel; when it is empty every button is hidden, so nothing is ever
-      shown that links nowhere.
+   1. The sponsored "Live chat" button, in the home page's top bar and in the
+      hamburger drawer. The address comes from the admin panel (stored under
+      the same key as before, so a saved link keeps working); when it is empty
+      every button is hidden, so nothing is ever shown that links nowhere.
 
    2. The three ad placements — popunder, social bar and native banner. Nothing
       is hardcoded: each one loads only when the admin saved it AND enabled it.
@@ -50,7 +50,7 @@
   }
 
   /* ======================================================================
-     1. "🎥 Cam girls"
+     1. "Live chat"
      ====================================================================== */
 
   var camUrl = "";
@@ -65,8 +65,7 @@
         link.href = camUrl;
         link.target = "_blank";
         link.rel = "noopener noreferrer sponsored nofollow";
-        link.setAttribute("aria-label", "Cam girls (sponsored)");
-        link.title = "Cam girls (sponsored)";
+        link.setAttribute("aria-label", "Live chat (sponsored)");
         link.hidden = false;
         link.removeAttribute("aria-hidden");
         link.classList.remove("is-unconfigured");
@@ -85,6 +84,8 @@
     paintCamLinks();
   }
 
+  /* Kept under the original name so any page already calling into it (the
+     watch page used to) keeps working. */
   window.CamGirls = {
     setUrl: setCamUrl,
     /* Re-decorates buttons that were rendered after the first paint. */
@@ -383,7 +384,7 @@
 
   /* Settings read by an earlier page in this tab are reused for 60 seconds
      only: assets/catalogue.js keeps its own copy for a whole session, which
-     would hold a saved Cam girls link or a new ad back far longer than the
+     would hold a saved Live chat link or a new ad back far longer than the
      documented minute. */
   function readCached() {
     try {
