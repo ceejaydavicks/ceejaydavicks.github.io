@@ -2249,14 +2249,26 @@
   --feed-gap: 0.9rem;
 }
 .home-page .masonry-grid .masonry__col { min-width: 0; flex: 1 1 0; gap: var(--feed-gap, 0.9rem); }
+/* The Shorts / Movies chips on the home page reuse these two grid classes, so
+   they keep their flex-column masonry exactly as before. */
 .home-page .grid-shorts { display: flex; gap: var(--feed-gap, 0.9rem); overflow: visible; padding: 0; scroll-snap-type: none; }
 .home-page .grid-shorts > .masonry__col { flex: 1 1 0; flex-basis: 0; scroll-snap-align: unset; }
 .grid-filtered { margin-top: 0.25rem; }
 
-.home-page .grid-latest {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 0.9rem;
+/* The home feed's own footer: one centred rose pill that hands the visitor the
+   whole library. It is the end of the feed, so it gets room above it. */
+.feed-end {
+  display: flex;
+  justify-content: center;
+  padding: 1.9rem 0 0.6rem;
+}
+.feed-end[hidden] { display: none !important; }
+.feed-end .btn { height: 48px; gap: 0.45rem; padding: 0 1.6rem; font-size: 14px; font-weight: 600; text-decoration: none; }
+.feed-end .btn:hover { background: var(--accent-flat-hover); }
+.feed-end .btn span[aria-hidden] { font-size: 15px; line-height: 1; }
+@media (max-width: 419px) {
+  .feed-end { padding-top: 1.5rem; }
+  .feed-end .btn { height: 46px; padding: 0 1.3rem; font-size: 13.5px; }
 }
 .home-page .movie-card {
   display: grid;
@@ -2278,7 +2290,6 @@
   border-radius: 14px;
   background: var(--poster-bg);
 }
-.home-page .grid-shorts .video-card .poster { border-radius: 15px; }
 .home-page .video-card .card__body { display: block; min-width: 0; margin-top: 0.45rem; }
 .home-page .video-card .card__title {
   display: block;
@@ -2297,16 +2308,13 @@
 .home-page .video-card .poster__play { width: 38px; height: 38px; }
 .home-page .video-card .poster__dur { top: auto; right: 0.45rem; bottom: 0.45rem; padding: 0.14rem 0.38rem; }
 .home-page .video-card .poster__short { top: 0.45rem; left: 0.45rem; }
+.home-page .grid-shorts .video-card .poster { border-radius: 15px; }
 .masonry-card .card__title a { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .watch-page .watch__related .masonry-card .card__meta { margin-top: 0.2rem; }
 
 @media (min-width: 760px) {
   .home-page .home-section { margin-top: 1.6rem; }
-  .home-page .grid-shorts, .home-page .grid-filtered { --feed-gap: 1.2rem; }
-  .home-page .grid-latest { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1.2rem; }
-  .home-page .movie-card { display: block; }
-  .home-page .movie-card .poster { aspect-ratio: 16 / 9; }
-  .home-page .movie-card .card__body { margin-top: 0.45rem; }
+  .home-page .masonry-grid, .home-page .grid-shorts, .home-page .grid-filtered { --feed-gap: 1.2rem; }
 }
 
 .home-page .catalogue-empty { margin: 2rem 0; color: var(--quiet); text-align: center; }
