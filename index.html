@@ -121,22 +121,24 @@
       <button class="btn btn-accent" type="button" id="retry-catalogue">Couldn't load videos. Tap to retry</button>
     </div>
 
-    <section class="section home-section" id="shorts-section" aria-labelledby="shorts-title" hidden>
-      <div class="section-head compact-section-head">
-        <h1 id="shorts-title">Discover</h1>
-        <a class="link-btn" href="/?view=library">View all <span aria-hidden="true">→</span></a>
+    <!-- ONE MIXED FEED: Shorts and Movies shuffled together, roughly half the
+         library per visit, in a masonry grid that keeps each card's own shape.
+         The native banner sits inline after the eighth card, so it travels
+         with the feed instead of splitting it into shelves. -->
+    <section class="section home-section" id="discover-section" aria-labelledby="discover-title" hidden>
+      <div class="section-head compact-section-head"><h1 id="discover-title">Discover</h1></div>
+      <!-- The feed is laid out in two masonry blocks so the native slot can sit
+           after the eighth card as a full-width row: an ad cannot live inside
+           the columns (they are rebuilt on a breakpoint change, which would
+           detach it). The second block continues the same feed, same columns,
+           same gaps — the suite checks the seam. -->
+      <div class="grid-feed feed-grid masonry-grid" id="discover-grid"></div>
+      <div class="ad-slot ad-native-slot" id="ad-native-slot" data-ad-native hidden></div>
+      <div class="grid-feed feed-grid masonry-grid" id="discover-grid-more"></div>
+      <div class="feed-end" id="feed-end" hidden>
+        <a class="btn btn-accent feed-end__button" href="/?view=library">View all videos <span aria-hidden="true">→</span></a>
       </div>
-      <div class="grid-shorts masonry-grid" id="shorts-grid"></div>
     </section>
-
-    <section class="section home-section" id="latest-section" aria-labelledby="latest-title" hidden>
-      <div class="section-head compact-section-head"><h2 id="latest-title">Latest</h2></div>
-      <div class="grid-latest" id="latest-grid"></div>
-    </section>
-
-    <!-- Native banner: between the Newest shelf and the Movies shelf. One slot
-         per page, 250px reserved so nothing jumps. Removed when no ad is set. -->
-    <div class="ad-slot ad-native-slot shell-ad" id="ad-native-slot" data-ad-native hidden></div>
 
     <section class="section" id="filtered-section" aria-labelledby="filtered-title" hidden>
       <div class="section-head compact-section-head">
@@ -476,7 +478,6 @@
     const PINNED_FIRST = BY_RECENCY.slice().sort((a, b) => Number(Boolean(b.pinned || b.featured)) - Number(Boolean(a.pinned || a.featured)));
     const MOVIES = PINNED_FIRST.filter(isMovie);
     const SHORTS = PINNED_FIRST.filter(isShort);
-    const HOME_LATEST = MOVIES.length ? MOVIES : PINNED_FIRST;
 
     const pageParams = new URLSearchParams(window.location.search);
     const requestedView = pageParams.get("view");
@@ -505,11 +506,17 @@
        instead of reshuffling. Each view owns its own keys, so visiting one
        page cannot overwrite another page's seed.
        ================================================================ */
+    /* Home and Library share ONE shuffle seed, so the Library continues the
+       exact order the home feed started on instead of shuffling again. Their
+       cursor/scroll state stays separate, so leaving one page can never
+       restore the other page's position. Shorts and Movies keep their own
+       keys. */
+    const MIXED_SEED_KEY = "bootymansion.mixed.shuffle.seed";
     const FEED_KEYS = {
-      home:    { seed: "bootymansion.home.shuffle.seed",    feed: "bootymansion.home.feed" },
+      home:    { seed: MIXED_SEED_KEY, feed: "bootymansion.home.feed" },
+      library: { seed: MIXED_SEED_KEY, feed: "bootymansion.library.feed" },
       shorts:  { seed: "bootymansion.shorts.shuffle.seed",  feed: "bootymansion.shorts.feed" },
-      movies:  { seed: "bootymansion.movies.shuffle.seed",  feed: "bootymansion.movies.feed" },
-      library: { seed: "bootymansion.library.shuffle.seed", feed: "bootymansion.library.feed" }
+      movies:  { seed: "bootymansion.movies.shuffle.seed",  feed: "bootymansion.movies.feed" }
     };
     /* Change this ONE line to shuffle category/chip results too. */
     const SHUFFLE_CATEGORIES = false;
@@ -569,11 +576,15 @@
 
     /* Pinned videos keep their admin order at the front; only the rest is
        shuffled. Then at least two of this shelf's newest uploads are placed
-       in the first eight without ever moving a pinned video. */
-    function shuffleShelf(list, random) {
-      const pinned = list.filter(isPinned);
-      const rest = fisherYates(list.filter((video) => !isPinned(video)), random);
-      const result = pinned.concat(rest);
+       in the first eight without ever moving a pinned video.
+
+       After that the list is woven into a mixed Shorts/Movies order, which is
+       what the home feed and the Library show: a pure random shuffle leaves
+       clumps of one type, and the feed is read top to bottom. */
+    /* At least two of the newest uploads sit somewhere in the first eight.
+       Odd for odd's sake it is not: the Shorts / Movies pages keep exactly the
+       rule they always had. Swaps happen in place and return the same array. */
+    function promoteRecent(result, start, random) {
       const head = Math.min(8, result.length);
       const inShelf = new Set(result);
       const recent = new Set(BY_RECENCY.filter((video) => inShelf.has(video)).slice(0, 6));
@@ -589,7 +600,7 @@
       const donors = [];
       for (let i = head; i < result.length; i += 1) if (recent.has(result[i])) donors.push(i);
       const slots = [];
-      for (let i = pinned.length; i < head; i += 1) if (!recent.has(result[i])) slots.push(i);
+      for (let i = Math.max(0, start); i < head; i += 1) if (!recent.has(result[i])) slots.push(i);
 
       while (present < wanted && donors.length && slots.length) {
         const from = donors.splice(Math.floor(random() * donors.length), 1)[0];
@@ -600,6 +611,189 @@
         present += 1;
       }
       return result;
+    }
+
+    function shuffleShelf(list, random) {
+      const pinned = list.filter(isPinned);
+      const rest = fisherYates(list.filter((video) => !isPinned(video)), random);
+      return promoteRecent(pinned.concat(rest), pinned.length, random);
+    }
+
+    /* How many of one type may sit next to each other before the mix forces a
+       switch. Three is the brief's ceiling; a badly tilted library (say 40
+       Shorts and 3 Movies) cannot honour it everywhere, so the interleave
+       only steps in when it genuinely improves on what is there. */
+    const MAX_RUN = 3;
+
+    function longestRun(list) {
+      let best = 0;
+      let run = 0;
+      let previous = null;
+      list.forEach((video) => {
+        const kind = videoKind(video);
+        run = kind === previous ? run + 1 : 1;
+        previous = kind;
+        if (run > best) best = run;
+      });
+      return best;
+    }
+
+    /* Proportional interleave. Each type keeps its shuffled order and gets an
+       even spread across the whole feed: video i of a type sits at
+       (i + 0.5) / count, and the two sequences are merged on that position.
+       A 30/30 library therefore alternates, 47/73 gives runs of at most two,
+       and a lopsided 10/40 library still gets the best spacing it can have
+       (groups of four) instead of ten Movies in a row.
+       Both starting types are built and the tidier one wins, so an imbalanced
+       library is spaced as evenly as its numbers allow. */
+    function mergeKinds(shorts, movies, shortsFirst) {
+      const first = shortsFirst ? shorts : movies;
+      const second = shortsFirst ? movies : shorts;
+      const out = [];
+      let firstIndex = 0;
+      let secondIndex = 0;
+      while (firstIndex < first.length || secondIndex < second.length) {
+        const firstKey = firstIndex < first.length ? (firstIndex + 0.5) / first.length : Infinity;
+        const secondKey = secondIndex < second.length ? (secondIndex + 0.5) / second.length : Infinity;
+        /* A tie takes the second type, so an even library alternates. */
+        out.push(firstKey <= secondKey ? first[firstIndex++] : second[secondIndex++]);
+      }
+      return out;
+    }
+
+    /* Greedy interleave with a hard cap: always take the type with more
+       videos left, unless that would extend the run past `cap`. It is optimal
+       whenever a capped order exists (it only stalls when the cap is lower
+       than the mix allows: 73 Movies and 47 Shorts cannot achieve a cap of 2),
+       and it is the safety net behind the proportional merge. */
+    function cappedMerge(shorts, movies, cap, startsWithShort) {
+      const counts = [shorts.length, movies.length];
+      const queues = [shorts.slice(), movies.slice()];
+      const out = [];
+      let lastKind = startsWithShort ? -1 : 0;
+      let run = 0;
+      while (out.length < shorts.length + movies.length) {
+        const can = (kind) => counts[kind] > 0 && !(kind === lastKind && run >= cap);
+        let kind;
+        if (!can(0) && !can(1)) kind = counts[0] ? 0 : 1;
+        else if (!can(0)) kind = 1;
+        else if (!can(1)) kind = 0;
+        else if (counts[0] !== counts[1]) kind = counts[0] > counts[1] ? 0 : 1;
+        else kind = lastKind === 0 ? 1 : 0;
+        out.push(queues[kind].shift());
+        counts[kind] -= 1;
+        run = kind === lastKind ? run + 1 : 1;
+        lastKind = kind;
+      }
+      return out;
+    }
+
+    function interleaveKinds(list) {
+      const shorts = [];
+      const movies = [];
+      list.forEach((video) => (videoKind(video) === "short" ? shorts : movies).push(video));
+      if (!shorts.length || !movies.length) return list.slice();
+
+      /* The shuffled list's own first card picks the starting type when both
+         options are equally tidy, so two loads still open differently. */
+      const startsWithShort = videoKind(list[0]) === "short";
+      const a = mergeKinds(shorts, movies, startsWithShort);
+      const b = mergeKinds(shorts, movies, !startsWithShort);
+      let best = longestRun(b) < longestRun(a) ? b : a;
+
+      /* Best run length this mix can possibly have: the majority split by one
+         gap more than the minority count. */
+      const cap = Math.max(1, Math.ceil(Math.max(shorts.length, movies.length) / (Math.min(shorts.length, movies.length) + 1)));
+      if (longestRun(best) > cap) {
+        const c = cappedMerge(shorts, movies, cap, startsWithShort);
+        const d = cappedMerge(shorts, movies, cap, !startsWithShort);
+        const fixed = longestRun(d) < longestRun(c) ? d : c;
+        if (longestRun(fixed) < longestRun(best)) best = fixed;
+      }
+      return best;
+    }
+
+    /* Last resort for the few orders the merge cannot get under the cap: find
+       the first overlong run, trade its card with one of the other type that
+       makes the whole list tidier, and repeat. A swap keeps every video (the
+       home feed must stay the Library's first N), never touches a pinned card,
+       and never increases the worst run — so this only ever improves the mix. */
+    function repairRuns(list, cap, protectedCount = 0) {
+      const out = list.slice();
+      for (let guard = 0; guard < 120; guard += 1) {
+        if (longestRun(out) <= cap) return out;
+        let run = 1;
+        let index = -1;
+        for (let i = 1; i < out.length; i += 1) {
+          run = videoKind(out[i]) === videoKind(out[i - 1]) ? run + 1 : 1;
+          if (run > cap) { index = i; break; }
+        }
+        if (index < 0) return out;
+        const needed = videoKind(out[index]) === "short" ? "movie" : "short";
+
+        let fallback = -1;
+        let chosen = -1;
+        let chosenRun = longestRun(out);
+        for (let j = protectedCount; j < out.length; j += 1) {
+          if (j === index || videoKind(out[j]) !== needed) continue;
+          const trial = out.slice();
+          const swap = trial[index];
+          trial[index] = trial[j];
+          trial[j] = swap;
+          const runLength = longestRun(trial);
+          if (runLength < chosenRun) { chosen = j; chosenRun = runLength; break; }
+          if (fallback < 0 && runLength <= chosenRun) fallback = j;
+        }
+        const partner = chosen >= 0 ? chosen : fallback;
+        if (partner < 0) return out;
+        const swap = out[index];
+        out[index] = out[partner];
+        out[partner] = swap;
+      }
+      return out;
+    }
+
+    /* The mixed feed's recency rule: the newest upload that is not in the
+       first eight is traded into the head, in place, for whatever card holds
+       that slot. Because the slot keeps its own type, the Shorts/Movies
+       cadence is untouched — a swap would have changed it. */
+    function bringRecentIntoHead(list, start, want) {
+      const head = Math.min(8, list.length);
+      const recent = new Set(BY_RECENCY.slice(0, 6));
+      const inHead = (video) => recent.has(video);
+      let present = 0;
+      for (let i = 0; i < head; i += 1) if (inHead(list[i])) present += 1;
+
+      for (let i = head; i < list.length && present < want; i += 1) {
+        const candidate = list[i];
+        if (!inHead(candidate)) continue;
+        for (let j = Math.max(0, start); j < head; j += 1) {
+          if (!inHead(list[j]) && videoKind(list[j]) === videoKind(candidate)) {
+            list[i] = list[j];
+            list[j] = candidate;
+            present += 1;
+            break;
+          }
+        }
+      }
+      return list;
+    }
+
+    /* Run length this mix can actually reach, given both types. */
+    function runCapFor(list) {
+      const shorts = list.filter(isShort).length;
+      const movies = list.length - shorts;
+      if (!shorts || !movies) return list.length;
+      return Math.max(1, Math.ceil(Math.max(shorts, movies) / (Math.min(shorts, movies) + 1)));
+    }
+
+    /* Only swaps in the interleave when it shortens the worst run; an order
+       that is already well mixed (or a filter that only has one type) is left
+       exactly as the shuffle made it. */
+    function mixKinds(list) {
+      if (list.length < 2) return list.slice();
+      const mixed = interleaveKinds(list);
+      return longestRun(mixed) < longestRun(list) ? mixed : list.slice();
     }
 
     const isFilterActive = () => state.chip !== "All" || Boolean(state.query.trim());
@@ -664,8 +858,12 @@
       }, { passive: true });
     }
 
-    /* One seed for the current view. A history navigation reuses it. */
-    let seed = cameFromHistory
+    /* One seed for the current view. A history navigation reuses it, and Home
+       / Library share the mixed feed's seed so the Library continues the exact
+       order the home feed started on. Shorts / Movies always start a fresh
+       shuffle on load, as before. */
+    const reusesSeedOnLoad = cameFromHistory || state.view === "library";
+    let seed = reusesSeedOnLoad
       ? (storedSeed(activeKeys.seed) || createShuffleSeed())
       : createShuffleSeed();
     saveSeed(activeKeys.seed, seed);
@@ -689,15 +887,54 @@
       return PINNED_FIRST;
     }
 
-    let homeDiscover = PINNED_FIRST;   /* mixed videos + Shorts */
-    let homeLatest = HOME_LATEST;      /* Movies only */
-    let catalogueFeed = PINNED_FIRST;  /* Shorts / Movies / Library page */
+    /* One mixed order of the WHOLE library. The home feed is this list cut to
+       its first `homeSize` videos; the Library is all of it. Because both read
+       the same array built from the same seed, the Library always continues
+       exactly where the home feed stopped.
+       `homeSize` is fixed per seed (not per render), so browsing between Home
+       and the Library never changes how long the home feed is. */
+    let mixedFeed = PINNED_FIRST;
+    let mixedHome = PINNED_FIRST;
+    let catalogueFeed = PINNED_FIRST;  /* Shorts / Movies page */
+
+    /* Halve the library for the home feed: ceil(total / 2), never fewer than
+       12 (unless that is the whole library) and never more than 60. */
+    function homeFeedSize(total) {
+      if (!total) return 0;
+      const target = Math.ceil(total / 2);
+      if (total < 12) return total;
+      return Math.max(12, Math.min(60, target));
+    }
 
     function rebuildOrders() {
-      /* Home gets two independent streams from the same seed: Discover and
-         Latest. Shorts/Movies/Library get one stream over their own pool. */
-      homeDiscover = shuffleShelf(PINNED_FIRST, seededRandom(seed ^ 0x9e3779b9));
-      homeLatest = shuffleShelf(HOME_LATEST, seededRandom(seed ^ 0x85ebca6b));
+      /* Home and Library: one mixed stream over the whole library. Newest is
+         strictly newest-to-oldest with no pinned first and no shuffling, the
+         same contract the Library always had. */
+      if (state.sort === "newest") {
+        mixedFeed = newestFor("library");
+        mixedHome = mixedFeed.slice(0, homeFeedSize(mixedFeed.length));
+      } else {
+        /* Pinned videos keep their admin order at the front; everything else
+           is shuffled and then mixed by type. */
+        const pinned = PINNED_FIRST.filter(isPinned);
+        const rest = mixKinds(fisherYates(PINNED_FIRST.filter((video) => !isPinned(video)), seededRandom(seed ^ 0x9e3779b9)));
+        mixedFeed = pinned.concat(rest);
+
+        /* The home feed is the head of this list, so repairing the whole list
+           keeps the cut inside the same mixing promise. */
+        const size = homeFeedSize(mixedFeed.length);
+        mixedFeed = repairRuns(mixedFeed, runCapFor(mixedFeed), pinned.length);
+
+        mixedHome = mixedFeed.slice(0, size);
+
+        /* "Two of the newest uploads in the first eight" is applied to the home
+           feed (that is the feed the rule is about) and to the Library, in
+           place and per type, so the mixing order is preserved. */
+        bringRecentIntoHead(mixedHome, pinned.length, 2);
+        bringRecentIntoHead(mixedFeed, pinned.length, 2);
+        mixedHome = mixedFeed.slice(0, size);
+      }
+      /* Shorts / Movies pages keep their own single-type stream. */
       catalogueFeed = state.sort === "newest"
         ? newestFor(state.view)
         : shuffleShelf(poolFor(state.view), seededRandom(seed ^ 0xc2b2ae35));
@@ -878,9 +1115,9 @@
     function resetNativeSlot() {
       const slot = $(".ad-native-slot");
       if (!slot) return;
-      /* A slot that already holds an ad keeps it: changing view only moves the
-         node (its children travel with it), never empties it. An untouched slot
-         is put out of sight until the view that is rendering asks for it. */
+      /* A slot that already holds an ad keeps it — and keeps its place. Moving
+         a mounted node would yank a live ad out from under the network's own
+         script, so once an ad is in it, the slot simply stays where it is. */
       if (slot.dataset.mounted === "1") return;
       slot.hidden = true;
       slot.classList.remove("is-active");
@@ -888,30 +1125,68 @@
       slot.replaceChildren();
     }
 
-    /* Home only: the slot belongs to the markup, between the Newest shelf and
-       the filter section. It is revealed there only once the shelf above it
-       actually has 8 cards, so no visitor sees an empty reserved box. */
-    function revealHomeNativeSlot() {
+    /* The home feed is the slot's owner: it sits inline after card eight and
+       is only part of the page while the unfiltered Discover feed is showing.
+       Every other view (and a clear of the ad) hides it in place without
+       emptying it, so an ad that already mounted is never thrown away. */
+    function hideHomeNativeSlot() {
       const slot = $(".ad-native-slot");
-      const grid = $("#latest-grid");
-      const filtered = $("#filtered-section");
-      if (!slot || !grid || !filtered) return;
-      if ((grid._videoCount || 0) < NATIVE_EVERY) return;
-      /* Home: back to the slot's own place in the markup, between the Newest
-         shelf and the Movies section. Moving the node keeps an ad that is
-         already inside it. */
-      if (slot.nextElementSibling !== filtered) {
-        filtered.parentNode.insertBefore(slot, filtered);
+      if (!slot || slot.dataset.mounted === "1") return;
+      slot.hidden = true;
+      slot.classList.remove("is-active");
+      slot.style.minHeight = "";
+    }
+
+    /* Home: the slot sits in the feed itself, directly after the eighth card,
+       so it travels with the cards instead of splitting them into shelves.
+       It is only moved once that many cards exist, so nobody ever passes an
+       empty reserved box on the way down. Moving the node (never rebuilding
+       it) keeps an ad that is already inside it alive. */
+    function placeHomeNativeSlot(grid) {
+      const slot = $(".ad-native-slot");
+      const end = $("#feed-end");
+      if (!slot || !grid || !grid.parentNode) return;
+      const more = document.getElementById(grid.dataset.continuesTo || "discover-grid-more");
+      const cards = grid._videoCount || 0;
+      /* Cards already moved into the block below the seam still count: the ad
+         belongs after the eighth card of the feed, not of one block. */
+      const below = more ? more.querySelectorAll(".media-card").length : 0;
+      if (cards + below < NATIVE_EVERY) {
+        /* A feed too short to reach card eight keeps the slot after its last
+           card, as any other grid does, rather than dropping the ad. */
+        if (slot.dataset.mounted === "1") return;
+        if (end && slot.nextElementSibling !== end) end.parentNode.insertBefore(slot, end);
+        slot.hidden = false;
+        window.SiteAds?.refresh?.();
+        return;
       }
+      /* The slot is the seam between the feed's two blocks: after card eight,
+         before the rest. Once an ad is mounted its place is frozen (moving it
+         would detach it from the network's script). */
+      if (slot.dataset.mounted !== "1" && more && more.parentNode) {
+        if (slot.previousElementSibling !== grid || slot.nextElementSibling !== more) {
+          more.parentNode.insertBefore(slot, more);
+        }
+      } else if (slot.dataset.mounted !== "1" && end && slot.nextElementSibling !== end) {
+        end.parentNode.insertBefore(slot, end);
+      }
+      if (slot.dataset.mounted !== "1") slot.hidden = false;
       window.SiteAds?.refresh?.();
     }
 
     /* Places the single slot directly after the grid of the view that is
-       showing. The node is only moved, never rebuilt, so an ad that is already
-       inside it survives the move. */
+       showing (the home feed keeps it inline instead, after card eight). The
+       node is only moved, never rebuilt, so an ad that is already inside it
+       survives the move. */
     function placeNativeSlot(grid) {
       const slot = $(".ad-native-slot");
       if (!slot || !grid || !grid.parentNode) return;
+      if (grid.id === "discover-grid") {
+        placeHomeNativeSlot(grid);
+        return;
+      }
+      /* A mounted slot is never moved again (see resetNativeSlot). */
+      if (slot.dataset.mounted === "1") return;
       /* Moving the node never removes an ad that is already inside it, so a
          mounted slot follows the grid of the view being rendered. */
       if (slot.previousElementSibling !== grid) {
@@ -1024,7 +1299,28 @@
 
     window.addEventListener("resize", scheduleMasonryReflow, { passive: true });
 
-    function appendVideoBatch(grid, items, { variant = "masonry", native = false, final = false } = {}) {
+    /* The next grid the feed continues into, if it has one (home only). */
+    function nextGridFor(grid) {
+      if (!grid || !grid.dataset.continuesTo) return null;
+      const next = document.getElementById(grid.dataset.continuesTo);
+      return next && next !== grid ? next : null;
+    }
+
+    /* appendVideoBatch always feeds the grid it is given, so the pager works
+       with the block that is actually receiving cards. Once the first block is
+       full, that becomes the continuation block below the ad slot. */
+    function batchTarget(grid) {
+      if (!grid) return grid;
+      if ((grid.dataset.continuesTo || "") === "" || (grid._videoCount || 0) < NATIVE_EVERY) return grid;
+      const next = nextGridFor(grid);
+      if (!next) return grid;
+      if (next._videoCount === undefined || next._masonryCards === undefined) {
+        resetGrid(next);
+      }
+      return next;
+    }
+
+    function appendVideoBatch(grid, items, { variant = "masonry", native = false } = {}) {
       if (!grid._masonryCards) grid._masonryCards = [];
       const additions = [];
       const offset = grid._videoCount || 0;
@@ -1046,13 +1342,14 @@
         /* Plain grids were always append-only — keep them that way. */
         grid.append(...additions);
       }
+
     }
 
     function fillGrid(grid, items, options = {}) {
       /* A full reset only happens when the visitor changes the view/filter,
          never while they are scrolling. */
       resetGrid(grid);
-      appendVideoBatch(grid, items, { ...options, final: true });
+      appendVideoBatch(grid, items, options);
     }
 
     function watchUrl(video) {
@@ -1154,13 +1451,18 @@
       grid.classList.toggle("masonry-grid", variant !== "movie");
     }
 
-    function showPaginatedGrid(grid, items, { variant = "masonry", native = false } = {}) {
+    /* `onDone(grid)` runs once, on the batch that finishes the list. The home
+       feed uses it to reveal the "View all videos" button; the Library has no
+       footer of its own, so it simply stops. */
+    function showPaginatedGrid(grid, items, { variant = "masonry", native = false, continuesTo = "", onDone = null } = {}) {
       pagerToken += 1;
       loadScheduled = false;
       if (loadObserver && loadSentinel) loadObserver.unobserve(loadSentinel);
       setGridVariant(grid, variant);
       resetGrid(grid);
-      pager = { grid, items, variant, native, cursor: 0, loading: false, done: false };
+      if (continuesTo) grid.dataset.continuesTo = continuesTo;
+      else delete grid.dataset.continuesTo;
+      pager = { grid, items, variant, native, cursor: 0, loading: false, done: false, onDone };
       loadSentinel.hidden = true;
       loadNextPage();
       /* One observer for the whole pager. A hidden sentinel (no more items)
@@ -1193,7 +1495,24 @@
       const next = pager.items.slice(pager.cursor, pager.cursor + PAGE_SIZE);
       pager.cursor += next.length;
       const final = pager.cursor >= pager.items.length;
-      if (next.length) appendVideoBatch(pager.grid, next, { variant: pager.variant, native: pager.native, final });
+      if (next.length) {
+        /* Cards fill the first block up to the eighth card, then continue in
+           the block after the ad slot, so the slot is a seam in the middle of
+           the feed rather than its tail. */
+        let target = batchTarget(pager.grid);
+        const room = NATIVE_EVERY - (target._videoCount || 0);
+        if (room > 0 && room < next.length) {
+          appendVideoBatch(target, next.slice(0, room), { variant: pager.variant });
+          target = batchTarget(target);
+          appendVideoBatch(target, next.slice(room), { variant: pager.variant });
+        } else {
+          appendVideoBatch(target, next, { variant: pager.variant });
+        }
+        /* The pager keeps reading from the block that has the cards. */
+        pager.grid = target;
+        if (pager.native) placeNativeSlot(target);
+        if (final && pager.onDone) pager.onDone(target, pager);
+      }
       loadSentinel.hidden = final;
       if (final) pager.done = true;
       pager.loading = false;
@@ -1221,11 +1540,22 @@
       }, { passive: true });
     }
 
+    /* The end of the home feed. It replaces the old "no more videos" dead
+       end: the visitor is told the feed is done and handed the whole library. */
+    function showFeedEnd() {
+      const end = $("#feed-end");
+      if (end) end.hidden = false;
+    }
+
+    function hideFeedEnd() {
+      const end = $("#feed-end");
+      if (end) end.hidden = true;
+    }
+
     function renderPage() {
       setActiveView(state.view);
       renderChips();
-      const shortsSection = $("#shorts-section");
-      const latestSection = $("#latest-section");
+      const discoverSection = $("#discover-section");
       const filteredSection = $("#filtered-section");
       const catalogueSection = $("#catalogue-section");
       const empty = $("#catalogue-empty");
@@ -1236,38 +1566,38 @@
       pager = null;
       loadSentinel.hidden = true;
       empty.hidden = true;
-      shortsSection.hidden = true;
-      latestSection.hidden = true;
+      discoverSection.hidden = true;
+      resetGrid($("#discover-grid"));
+      resetGrid($("#discover-grid-more"));
       filteredSection.hidden = true;
       catalogueSection.hidden = true;
+      hideFeedEnd();
       /* The one native ad slot belongs to the section that is about to render;
-         it is re-placed (never duplicated) below. */
+         it is re-placed (never duplicated) below. Anything that is not the
+         home feed hides it in place rather than emptying it. */
+      hideHomeNativeSlot();
       resetNativeSlot();
 
       if (state.view === "home") {
         if (sortToggle) sortToggle.hidden = true;
         if (!isFilterActive()) {
-          /* Discover is a shuffled MIX of Movies and Shorts; the Short badge
-             is decided per video by createPoster(). */
-          const discover = homeDiscover.slice(0, 8);
-          if (discover.length) {
-            shortsSection.hidden = false;
-            fillGrid($("#shorts-grid"), discover, { variant: "shorts" });
-          }
-          /* The slot keeps its place in the markup between the Newest shelf and
-             the Movies shelf — it is only revealed when at least 8 cards are
-             above it. */
-          if (homeLatest.length) {
-            latestSection.hidden = false;
-            /* The slot already sits between this shelf and the Movies shelf in
-               the markup, so the grid must not move it. */
-            showPaginatedGrid($("#latest-grid"), homeLatest, { variant: "movie" });
-            revealHomeNativeSlot();
-          }
-          if (!discover.length && !homeLatest.length) {
+          /* ONE mixed feed: Shorts and Movies interleaved, about half of the
+             library per shuffle, in the masonry grid that keeps each card's
+             own shape. The Short badge is decided per video by createPoster(). */
+          if (!mixedHome.length) {
             empty.textContent = "No videos yet.";
             empty.hidden = false;
+            return;
           }
+          discoverSection.hidden = false;
+          showPaginatedGrid($("#discover-grid"), mixedHome, {
+            variant: "masonry",
+            /* The slot sits after card eight, and the feed continues below it
+               in a second block so nothing is lost behind the ad. */
+            native: true,
+            continuesTo: "discover-grid-more",
+            onDone: showFeedEnd
+          });
           return;
         }
 
@@ -1325,7 +1655,9 @@
           ? shuffleShelf(byDate, seededRandom(seed ^ 0x27d4eb2f))
           : byDate;
       } else {
-        items = catalogueFeed;
+        /* The Library is the whole mixed order (Shorts and Movies interleaved);
+           Shorts and Movies keep their own single-type shuffled stream. */
+        items = state.view === "library" ? mixedFeed : catalogueFeed;
       }
 
       const title = state.view === "library" ? "Full library" : state.view === "movies" ? "Movies" : "Shorts";
@@ -1336,7 +1668,10 @@
         return;
       }
       catalogueSection.hidden = false;
-      /* Shorts, Movies, Library and category/search: one slot after 8 cards. */
+      /* The Library is the whole mixed order (Shorts + Movies, same seed as the
+         home feed, so it continues where the home feed stopped) and runs to the
+         very last video. Shorts / Movies / category / search keep their slot
+         after eight cards. */
       showPaginatedGrid($("#catalogue-grid"), items, {
         variant: state.view === "movies" ? "movie" : state.view === "shorts" ? "shorts" : "masonry",
         native: true
@@ -1452,6 +1787,51 @@
       });
 
       document.addEventListener("click", handleBrandReshuffle);
+      document.addEventListener("click", handleViewSwitch);
+    }
+
+    /* Library (bottom bar, drawer, "View all videos") and Home links open the
+       same page. Tapping them inside the app switches the view in place with a
+       fresh shuffle and a fresh history entry, instead of a reload: a new load
+       is exactly what a fresh shuffle is. Modified clicks, other pages and
+       already-true URLs keep their default behaviour. */
+    const VIEW_ROUTES = { home: "/", library: "/?view=library" };
+
+    function handleViewSwitch(event) {
+      if (event.defaultPrevented || event.button !== 0) return;
+      if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      const link = event.target.closest && event.target.closest("a[href]");
+      if (!link || link.target === "_blank" || link.hasAttribute("download")) return;
+      let destination;
+      try { destination = new URL(link.href, window.location.href); } catch (error) { return; }
+      if (destination.origin !== window.location.origin) return;
+      if (destination.pathname !== "/" && destination.pathname !== "/index.html") return;
+      if (destination.hash) return;
+
+      const hash = destination.search ? destination.search : "";
+      const target = hash === "?view=library" ? "library" : (hash === "" ? "home" : "");
+      if (!target) return;                    /* Shorts / Movies / category: real navigation */
+      if (target === state.view && !state.query.trim()) {
+        /* Already here: the link's own href would reload. Rewrite history and
+           render a new shuffle instead, like a fresh visit would. */
+        event.preventDefault();
+        window.SiteNav?.close?.();
+        if (target === "home") {
+          history.pushState(history.state, "", "/");
+          state.chip = "All";
+          state.sort = "shuffle";
+          syncSearchInputs("");
+        } else {
+          history.pushState(history.state, "", VIEW_ROUTES.library);
+          state.sort = "shuffle";
+        }
+        newShuffle();
+        renderPage();
+        window.scrollTo({ top: 0, behavior: "auto" });
+        return;
+      }
+      /* Coming from the other view (or from a filtered home): navigate as
+         usual, which starts the new shuffle on load. */
     }
 
     /* Top navigation and mobile tabs share the current type-filtered view. */
