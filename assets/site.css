@@ -2193,6 +2193,11 @@
   [data-theme="light"] .primary-nav a.is-active { color: #FFFFFF; }
 
 /* ============ CONTENT-FIRST VIDEO APP SHELL ============ */
+/* Header rhythm. The two chat tiles are 36px icon + 13px label = 49px tall in
+   every header on every page, so the bar is at least 58px (62px from 768px)
+   and the shell reserves the tile height itself. That is what keeps the
+   "Telegram" / "Live chat" labels inside the bar instead of hanging under
+   the header line, and nothing else in the row changes size. */
 .home-page .site-header .nav-shell {
   min-height: 58px;
   gap: 0.65rem;
@@ -2201,6 +2206,23 @@
 @media (min-width: 768px) {
   .home-page .site-header .nav-shell { min-height: 62px; gap: 0.9rem; }
 }
+
+/* Every page: one header rhythm, tall enough for an icon + its label. */
+.site-header .nav-shell {
+  min-height: 58px;
+  gap: 0.65rem;
+  align-items: center;
+}
+
+@media (min-width: 768px) {
+  .site-header .nav-shell { min-height: 62px; gap: 0.9rem; }
+}
+
+/* The shell's own min-height alone would let the label overflow a 58px bar
+   (the tile is 49px, the controls 36px). Reserving the tile's height on the
+   row is what makes the layout match the drawn box. */
+.site-header .nav-shell > .nav-actions { min-height: 49px; }
+.site-header .nav-actions { align-items: center; }
 
 .site-header .menu-toggle { display: grid !important; flex: 0 0 auto; width: 36px; height: 36px; }
 .home-page .site-header .brand-logo { --logo-h: 28px; }
@@ -2214,10 +2236,8 @@
 .home-page .site-header .nav-shell > .brand { flex: 0 1 auto; min-width: 84px; overflow: hidden; }
 .home-page .site-header .brand-logo { max-width: 100%; }
 
-/* The Telegram / Live chat tiles have to line up with the search and theme
-   buttons: the icon centres on the 36px controls and the tiny label tucks in
-   underneath without making the bar any taller (still the 58/62px rhythm). */
-.home-page .site-header .nav-actions { align-items: center; }
+/* The chat tiles line up with the search and theme buttons: the icon centres
+   on the 36px controls and the label tucks in underneath, inside the bar. */
 
 @media (min-width: 760px) {
   .home-page .site-header .search--desktop { display: flex; width: auto; max-width: 420px; flex: 1 1 260px; }
@@ -2225,11 +2245,11 @@
   .home-page .site-header .nav-shell > .brand { margin-right: 0; }
 }
 
-/* The compact tiles belong to the home header only. Every other page renders
-   the plain Telegram pill in its header (as before), so those headers and
-   their height are untouched. */
-.site-header .chip-link { display: none; }
-.home-page .site-header .chip-link { display: flex; }
+/* The two compact tiles are in EVERY page header now (Telegram and the
+   sponsored Live chat), so no page opts in and none opts out. The old
+   `display: none` default plus `.home-page` override is gone with the plain
+   pill it was hiding. */
+.site-header .chip-link { display: flex; }
 
 .home-page .search-mobile { padding: 0 0 0.65rem; }
 .home-page .search-mobile .search { display: flex; width: 100%; min-height: 40px; }
@@ -2749,16 +2769,19 @@
 }
 
 /* ============================================================================
-   TELEGRAM + "LIVE CHAT" BUTTONS
+   TELEGRAM + "LIVE CHAT" BUTTONS  (every public page)
    ----------------------------------------------------------------------------
    One shape for both: a 36px round icon button with a tiny label centred under
-   it, so the top bar keeps its height and the two sit side by side with the
-   search and theme controls on the same rhythm. Telegram is the site's blue in
-   both themes, Live chat the flat rose accent; both carry a white icon.
+   it, so the two sit side by side with the search and theme controls on the
+   same rhythm and the label stays INSIDE the header bar. Telegram is the
+   site's blue in both themes, Live chat the flat rose accent; both carry a
+   white icon. Both are rendered by assets/site-nav.js in every page header,
+   and both keep their compact style in the drawer and the footer.
 
    Live chat is sponsored and admin-configured: its markup ships hidden and
-   only appears once a link is saved (assets/ads.js), so an unconfigured site
-   looks exactly as before.
+   only appears once a link is saved (assets/ads.js on the pages that load it,
+   assets/site-nav.js everywhere else), so an unconfigured site shows only
+   Telegram.
    ========================================================================== */
 
 .nav-actions {
@@ -2767,8 +2790,6 @@
   align-items: center;
   gap: 0.45rem;
 }
-/* Pages that still use the single Telegram pill take no extra gap. */
-.nav-actions--plain { gap: 0; }
 
 /* ---- the icon + label tile --------------------------------------------- */
 .chip-link {
@@ -2776,9 +2797,10 @@
   flex: 0 0 auto;
   flex-direction: column;
   align-items: center;
+  /* 36px icon + the 13px label directly under it: the whole tile is 49px, so
+     it is laid out inside the bar's height (see the header rules below) and
+     no label ever hangs below the header line. */
   gap: 0;
-  /* 36px icon + a 13px label = 49px tall, and the padding widens the whole
-     tile past 44px, so every tap target clears 44px without growing the bar. */
   padding: 0;
   min-width: 44px;
   border-radius: 12px;
@@ -2798,13 +2820,14 @@
 }
 .chip-link__icon .icon { width: 18px; height: 18px; color: #FFFFFF; }
 .chip-link__label {
-  /* Wide enough for "Telegram" / "Live chat" at 10px: never clipped, and the
-     tile is still no wider than the 36px icon plus its padding. */
+  /* Wide enough for "Telegram" / "Live chat" at 10px: never clipped, and it
+     sits inside the tile instead of spilling into the page below the bar. */
   min-width: 52px;
+  margin-top: 1px;
   color: var(--muted);
   font-size: 10px;
   font-weight: 500;
-  line-height: 1.3;
+  line-height: 1.2;
   letter-spacing: 0.01em;
   text-align: center;
   white-space: nowrap;
@@ -2846,6 +2869,19 @@
   /* Very narrow phones (320-359px): the lockup gives up the last of its width
      so the two chat tiles stay whole on the row. */
   .home-page .site-header .nav-shell > .brand { min-width: 60px; }
+}
+
+/* ---- every header, not just home --------------------------------------
+   Pages whose bar has no search box (watch, legal, 404) have room to spare,
+   but they still need the same rule: the two chat tiles sit next to each
+   other, the logo may shrink, and nothing may be clipped or wrapped onto a
+   second line at 360px. */
+.site-header .nav-shell > .brand { flex: 0 1 auto; min-width: 84px; overflow: hidden; }
+.site-header .brand-logo { max-width: 100%; }
+.site-header .nav-actions { flex-wrap: nowrap; }
+
+@media (max-width: 419px) {
+  .site-header .nav-shell > .brand { min-width: 60px; }
 }
 
 /* ---- hamburger drawer: two equal tiles, icon above label --------------- */
@@ -2939,3 +2975,4 @@
 /* Wrapper for the network's social-bar loader at the end of <body>. It takes
    no space of its own; a fixed social bar inside it still shows normally. */
 .ad-socialbar { width: 100%; height: 0; overflow: visible; }
+

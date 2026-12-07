@@ -212,3 +212,87 @@ h1 {
 .footer-links a:hover { color: var(--rose); }
 
 .footer-links a[aria-current="page"] { color: var(--text); text-decoration: none; }
+
+/* ============================================================================
+   TELEGRAM + "LIVE CHAT" TILES (legal pages and 404)
+   ----------------------------------------------------------------------------
+   These pages bring their own header and footer (this stylesheet), and they
+   carry the same two buttons as the app: a 36px round icon with the label
+   under it. They are styled here rather than in site.css so the pages keep
+   loading exactly the two stylesheets they always did. Nothing else on the
+   page changes: the header row simply reserves the tile height so the label
+   sits inside the header, and the footer buttons reuse the existing pill.
+   ========================================================================== */
+.header-inner > .nav-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  min-height: 49px;
+}
+
+.chip-link {
+  display: flex;
+  flex: 0 0 auto;
+  flex-direction: column;
+  align-items: center;
+  gap: 0;
+  min-width: 44px;
+  color: var(--muted);
+  text-decoration: none;
+  -webkit-tap-highlight-color: transparent;
+}
+.chip-link[hidden] { display: none !important; }
+.chip-link__icon {
+  display: grid;
+  width: 36px;
+  height: 36px;
+  place-items: center;
+  border-radius: 50%;
+  color: #FFFFFF;
+}
+.chip-link__icon .icon { display: block; width: 18px; height: 18px; color: #FFFFFF; stroke: currentColor; fill: none; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.chip-link__label {
+  min-width: 52px;
+  margin-top: 1px;
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 1.2;
+  text-align: center;
+  white-space: nowrap;
+}
+.chip-link--telegram .chip-link__icon { background: #229ED9; }
+.chip-link--telegram:hover .chip-link__icon { background: #1E8BC0; }
+.chip-link--live .chip-link__icon { background: #F43F5E; }
+.chip-link--live:hover .chip-link__icon { background: #E11D48; }
+.chip-link:hover .chip-link__label { color: var(--text); }
+.chip-link:focus-visible { outline: 2px solid #F43F5E; outline-offset: 2px; }
+
+/* The footer keeps its existing Telegram pill; Live chat is the same pill in
+   the rose accent and sits beside it. */
+.footer-socials { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
+.footer-telegram {
+  display: inline-flex;
+  min-height: 38px;
+  align-items: center;
+  justify-content: center;
+  gap: 0.45rem;
+  padding: 0.45rem 0.8rem;
+  border-radius: 999px;
+  background: #229ED9;
+  color: #FFFFFF;
+  font-size: 13px;
+  font-weight: 600;
+  text-decoration: none;
+}
+.footer-telegram:hover { background: #1E8BC0; color: #FFFFFF; }
+.footer-telegram .icon { display: block; width: 17px; height: 17px; color: #FFFFFF; stroke: currentColor; fill: none; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.footer-live { background: #F43F5E; }
+.footer-live:hover { background: #E11D48; }
+.footer-live[hidden] { display: none !important; }
+
+@media (max-width: 419px) {
+  .header-inner > .nav-actions { gap: 0.25rem; }
+  .chip-link { min-width: 40px; }
+  .chip-link__label { min-width: 0; font-size: 9.5px; }
+}

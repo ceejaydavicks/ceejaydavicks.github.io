@@ -39,6 +39,10 @@
 <body>
   <script src="./assets/age-gate.js"></script>
   <script src="./assets/preloader.js"></script>
+  <!-- Shared data loader: supplies the Telegram and Live chat links (and the
+       pages' cached JSON) without a second request path. -->
+  <script defer src="./assets/catalogue.js"></script>
+  <script defer src="./assets/site-nav-chat.js"></script>
 
   <a class="skip-link" href="#main">Skip to content</a>
 
@@ -53,6 +57,16 @@
         <a href="./privacy.html">Privacy</a>
         <a href="./compliance.html" aria-current="page">2257 / Compliance</a>
       </nav>
+      <div class="nav-actions">
+        <a class="chip-link chip-link--telegram" data-telegram href="#telegram" aria-label="Open Telegram">
+          <span class="chip-link__icon"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m22 2-7 20-4-9-9-4Z"></path><path d="M22 2 11 13"></path></svg></span>
+          <span class="chip-link__label">Telegram</span>
+        </a>
+        <a class="chip-link chip-link--live" data-cam-girls href="#" hidden aria-label="Live chat (sponsored)">
+          <span class="chip-link__icon"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 11.5a8.5 8.5 0 0 1-12.6 7.4L3.5 20l1.2-4.2A8.5 8.5 0 1 1 20.5 11.5Z"></path><path d="M8.6 11.5h.01M12 11.5h.01M15.4 11.5h.01"></path></svg></span>
+          <span class="chip-link__label">Live chat</span>
+        </a>
+      </div>
     </div>
   </header>
 
@@ -96,6 +110,10 @@
     <div class="footer-inner">
       <a class="brand footer-brand" href="/" aria-label="BootyMansion home"><span class="brand-logo" role="img" aria-label="BootyMansion"></span></a>
       <p>© <span id="year">2026</span> BootyMansion. 18+ only.</p>
+      <div class="footer-socials">
+        <a class="drawer-telegram footer-telegram" data-telegram href="#telegram"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m22 2-7 20-4-9-9-4Z"></path><path d="M22 2 11 13"></path></svg><span>Telegram</span></a>
+        <a class="drawer-telegram footer-telegram footer-live" data-cam-girls href="#" hidden aria-label="Live chat (sponsored)"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 11.5a8.5 8.5 0 0 1-12.6 7.4L3.5 20l1.2-4.2A8.5 8.5 0 1 1 20.5 11.5Z"></path><path d="M8.6 11.5h.01M12 11.5h.01M15.4 11.5h.01"></path></svg><span>Live chat</span></a>
+      </div>
       <nav class="footer-links" aria-label="Legal">
         <a href="/">Home</a>
         <a href="./terms.html">Terms</a>

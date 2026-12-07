@@ -2,12 +2,15 @@
    GET  /api/videos?all=1             – admin list (all rows, includes drafts)
    POST /api/videos                   – admin create
 
-   The public list is edge-cached for 30s (+300s stale-while-revalidate) and
-   returns only the fields a card renders — never an upload date. Rows are
-   sorted newest-first here in SQL; the browser does the home/shorts reshuffle
-   locally, so a cached response can be shared by every visitor. Clients add
-   `?shape=nodates2` purely as an edge-cache key so a response written by an
-   older deploy (which still contained created_at) can never be served again.
+   Cache policy (see ../_lib/edge-cache.js): the browser revalidates every
+   time (`no-cache` + ETag → a 304 when nothing changed), the edge keeps the
+   body for at most 30 seconds, and the client appends `?v=<content version>`
+   so a write from /admin or the Telegram bot makes every older copy
+   unreachable instead of waiting for an expiry.
+
+   Clients add `?shape=nodates2` purely as an extra cache-key marker so a
+   response written by an older deploy (which still contained created_at) can
+   never be served again.
 
    Mirroring the bot catalogue used to run *inside* this request: an upstream
    fetch with a 6s timeout plus two D1 reads per row. A slow/unreachable bot
@@ -18,9 +21,14 @@
 import { isAdminRequest } from "../_lib/auth.js";
 import { embedThumbnail, syncBotCatalogue } from "../_lib/catalogue.js";
 import {
-  ensureSchema, insertVideo, listPublishedCardVideos, listVideos, publicVideo
+  bumpCatalogueVersion,
+  ensureSchema,
+  insertVideo,
+  listPublishedCardVideos,
+  listVideos,
+  publicVideo
 } from "../_lib/db.js";
-import { cachedResponse, FEED_CACHE } from "../_lib/edge-cache.js";
+import { cachedJson, FEED_CACHE } from "../_lib/edge-cache.js";
 import { fail, methodNotAllowed, toInt } from "../_lib/http.js";
 import { validateVideoInput } from "../_lib/validate.js";
 
@@ -34,9 +42,16 @@ function clamp(value, fallback, min, max) {
 }
 
 /* Best-effort background mirror. It is throttled to once a minute inside
-   syncBotCatalogue and can never reject into the request path. */
+   syncBotCatalogue and can never reject into the request path. A sync that
+   actually added rows bumps the content version, because those rows are new
+   public videos. */
 function scheduleBotSync(context) {
-  const work = syncBotCatalogue(context.env).catch(() => ({}));
+  const work = syncBotCatalogue(context.env)
+    .then((result) => {
+      if (result && result.added > 0) return bumpCatalogueVersion(context.env);
+      return null;
+    })
+    .catch(() => ({}));
   if (typeof context.waitUntil === "function") context.waitUntil(work);
 }
 
@@ -70,29 +85,22 @@ export async function onRequestGet(context) {
   const limit = clamp(url.searchParams.get("limit"), DEFAULT_LIMIT, 1, MAX_LIMIT);
   const offset = clamp(url.searchParams.get("offset"), 0, 0, MAX_OFFSET);
 
-  return cachedResponse(request, async () => {
-    scheduleBotSync(context);
-    const { videos, total } = await listPublishedCardVideos(env, { limit, offset });
-    /* Belt and braces: no upload date (created_at / date / updated_at) is
-       ever serialised into a public list response. */
-    const publicRows = videos.map(publicVideo);
-    return new Response(
-      JSON.stringify({
+  return cachedJson(request, {
+    cacheControl: FEED_CACHE,
+    make: async () => {
+      scheduleBotSync(context);
+      const { videos, total } = await listPublishedCardVideos(env, { limit, offset });
+      /* Belt and braces: no upload date (created_at / date / updated_at) is
+         ever serialised into a public list response. */
+      const publicRows = videos.map(publicVideo);
+      return JSON.stringify({
         videos: publicRows,
         total,
         limit,
         offset,
         hasMore: offset + videos.length < total
-      }),
-      {
-        status: 200,
-        headers: {
-          "content-type": "application/json; charset=utf-8",
-          "cache-control": FEED_CACHE,
-          "x-content-type-options": "nosniff"
-        }
-      }
-    );
+      });
+    }
   });
 }
 
@@ -129,6 +137,10 @@ export async function onRequestPost({ request, env }) {
     }
   }
 
+  /* The version changes BEFORE the row, so a page that reloads in between can
+     only ever see the new version without the row (and refetch), never the old
+     version whose cached list is missing it. */
+  await bumpCatalogueVersion(env);
   const video = await insertVideo(env, parsed.values);
   return Response.json({ video }, { status: 201, headers: { "cache-control": "no-store" } });
 }

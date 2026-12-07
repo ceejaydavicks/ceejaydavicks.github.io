@@ -8,13 +8,14 @@
 
    The root is replaced with the header, the overlay and the drawer, so the
    hamburger and the drawer can never be missing from a page. Home opts into
-   its extra header controls (search, theme, Telegram) with
-   data-nav-extras="home"; every other page gets just the hamburger followed
-   by the home-linked logo.
+   its extra header controls (search, theme) with data-nav-extras="home";
+   every page gets the same two compact chat tiles — Telegram and the
+   sponsored Live chat — with the label under the round icon.
 
    Home supplies the category list once its catalogue has loaded via
    window.SiteNav.setCategories([...]). Other pages get the list from the
-   public catalogue API (with the bundled samples as a static fallback).
+   public catalogue API (with the bundled samples as a static fallback), and
+   the same loader supplies the Telegram and Live chat links.
    ========================================================================== */
 (function () {
   "use strict";
@@ -24,7 +25,8 @@
 
   const homeExtras = root.dataset.navExtras === "home";
 
-  /* Home-only header controls. Kept here so every page shares one header. */
+  /* Home's extra header controls. The two chat tiles below are on every page,
+     so a page never has to reproduce them. */
   const extras = homeExtras ? `
       <label class="search search--desktop" for="search-input">
         <span class="search__icon" aria-hidden="true"><svg class="icon" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-3.6-3.6"></path></svg></span>
@@ -37,22 +39,22 @@
         <svg class="icon theme-icon theme-icon--sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4.2"></circle><path d="M12 2.6v2.2M12 19.2v2.2M2.6 12h2.2M19.2 12h2.2M5.3 5.3l1.6 1.6M17.1 17.1l1.6 1.6M18.7 5.3l-1.6 1.6M6.9 17.1l1.6 1.6"></path></svg>
         <svg class="icon theme-icon theme-icon--moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.6 14.4A8.6 8.6 0 0 1 9.6 3.4a8.6 8.6 0 1 0 11 11Z"></path></svg>
       </button>
-      <a class="chip-link chip-link--telegram" data-telegram href="#telegram" aria-label="Open Telegram">
-        <span class="chip-link__icon"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m22 2-7 20-4-9-9-4Z"></path><path d="M22 2 11 13"></path></svg></span>
-        <span class="chip-link__label">Telegram</span>
-      </a>
-      <a class="chip-link chip-link--live" data-cam-girls href="#" hidden aria-label="Live chat (sponsored)">
-        <span class="chip-link__icon"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 11.5a8.5 8.5 0 0 1-12.6 7.4L3.5 20l1.2-4.2A8.5 8.5 0 1 1 20.5 11.5Z"></path><path d="M8.6 11.5h.01M12 11.5h.01M15.4 11.5h.01"></path></svg></span>
-        <span class="chip-link__label">Live chat</span>
-      </a>` : "";
+` : "";
 
-  /* Other public pages keep their existing Telegram pill — only the home
-     header takes the compact icon + label tiles, and only home shows the
-     sponsored one. */
-  const plainTelegram = `
-      <a class="btn btn-telegram-nav btn-telegram-icon" data-telegram href="#telegram" aria-label="Open Telegram" title="Telegram">
-        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m22 2-7 20-4-9-9-4Z"></path><path d="M22 2 11 13"></path></svg>
-      </a>`;
+  /* Both chat buttons, identical on every page: a 36px round icon with its
+     label centred underneath, side by side on the same row as the controls.
+     Telegram is always there; Live chat ships hidden and only appears once a
+     link is saved in /admin (assets/ads.js on the pages that load it, this
+     module everywhere else). */
+  const chatTiles = `
+    <a class="chip-link chip-link--telegram" data-telegram href="#telegram" aria-label="Open Telegram">
+      <span class="chip-link__icon"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m22 2-7 20-4-9-9-4Z"></path><path d="M22 2 11 13"></path></svg></span>
+      <span class="chip-link__label">Telegram</span>
+    </a>
+    <a class="chip-link chip-link--live" data-cam-girls href="#" hidden aria-label="Live chat (sponsored)">
+      <span class="chip-link__icon"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 11.5a8.5 8.5 0 0 1-12.6 7.4L3.5 20l1.2-4.2A8.5 8.5 0 1 1 20.5 11.5Z"></path><path d="M8.6 11.5h.01M12 11.5h.01M15.4 11.5h.01"></path></svg></span>
+      <span class="chip-link__label">Live chat</span>
+    </a>`;
 
   const mobileSearch = homeExtras ? `
     <div class="shell search-mobile" id="search-mobile" hidden>
@@ -71,7 +73,7 @@
     <a class="brand" href="/" aria-label="BootyMansion home">
       <span class="brand-logo" role="img" aria-label="BootyMansion"></span>
     </a>
-    <div class="nav-actions${homeExtras ? "" : " nav-actions--plain"}">${homeExtras ? extras : plainTelegram}</div>
+    <div class="nav-actions">${extras}${chatTiles}</div>
   </div>${mobileSearch}
 </header>
 
@@ -267,22 +269,29 @@
       categories = normalizeCategories(values);
       renderCategories();
     },
+    /* One saved link, every Telegram button on the page: the header tile, the
+       drawer tile and (on the pages that render one) the footer pill. Before
+       this, only the drawer tile was wired on a non-home page, so the header
+       button went nowhere. */
     setTelegramUrl(url) {
-      if (!telegramLink || typeof url !== "string") return;
+      if (typeof url !== "string") return;
       const target = url.trim();
       if (!/^https?:\/\//i.test(target)) return;
-      telegramLink.href = target;
-      telegramLink.target = "_blank";
-      telegramLink.rel = "noopener noreferrer";
-      telegramLink.classList.remove("is-unconfigured");
-      telegramLink.removeAttribute("aria-disabled");
-      telegramLink.removeAttribute("title");
+      document.querySelectorAll("[data-telegram]").forEach((link) => {
+        link.href = target;
+        link.target = "_blank";
+        link.rel = "noopener noreferrer";
+        link.classList.remove("is-unconfigured");
+        link.removeAttribute("aria-disabled");
+        link.removeAttribute("title");
+      });
     },
     close
   });
 
-  /* Home passes its own categories in once the catalogue has loaded. On other
-     pages the drawer needs its own copy of the list and the Telegram link. */
+  /* Home passes its own categories in once the catalogue has loaded, and its
+     own settings response wires the header tiles (index.html). Every other
+     page needs its own copy of the list plus the two chat links. */
   if (!homeExtras) {
     (async function loadSharedNavData() {
       async function fetchJson(url) {
@@ -316,7 +325,18 @@
         const settings = shared
           ? settingsResult.value
           : (settingsResult.value && settingsResult.value.settings);
-        if (settings) window.SiteNav.setTelegramUrl(settings.telegramUrl);
+        if (settings) {
+          window.SiteNav.setTelegramUrl(settings.telegramUrl);
+          /* The Live chat tile in this header (and the drawer tile) is wired
+             here too: pages without assets/ads.js still get it, from the same
+             saved link. assets/ads.js paints the identical markup on the
+             pages that load it, so whichever runs first wins and they agree. */
+          try {
+            if (window.CamGirls && typeof window.CamGirls.setUrl === "function") {
+              window.CamGirls.setUrl(settings.camGirlsUrl);
+            }
+          } catch (error) { /* decorative */ }
+        }
       }
 
       let rows = [];
