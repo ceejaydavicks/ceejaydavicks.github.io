@@ -6,15 +6,24 @@
    Telegram link, the Live chat link and the three ad placements. Nothing else
    from the admin panel is ever returned here.
 
-   Cache: at most 60 seconds, at the edge and in the browser (SETTINGS_CACHE in
+   Cache: revalidated by the browser on every load (ETag → 304 when nothing
+   changed), at most 30 seconds in a shared/edge cache, and keyed by the
+   database content version on the public site (SETTINGS_CACHE in
    ../_lib/edge-cache.js). The admin panel reads its own copy with `?admin=1`,
    which requires the session and bypasses every cache, so the panel always
    shows exactly what was saved.
    ========================================================================== */
 
 import { isAdminRequest } from "../_lib/auth.js";
-import { ensureSchema, publicSettings, readSettings, writeSettings, writeAdSettings } from "../_lib/db.js";
-import { cachedResponse, SETTINGS_CACHE } from "../_lib/edge-cache.js";
+import {
+  bumpCatalogueVersion,
+  ensureSchema,
+  publicSettings,
+  readSettings,
+  writeSettings,
+  writeAdSettings
+} from "../_lib/db.js";
+import { cachedJson, SETTINGS_CACHE } from "../_lib/edge-cache.js";
 import { cleanText, fail, safeHttpUrl } from "../_lib/http.js";
 import { parseAdSnippet } from "../_lib/ad-code.js";
 
@@ -34,22 +43,17 @@ export async function onRequestGet({ request, env }) {
     return Response.json({ settings }, { headers: { "cache-control": ADMIN_CACHE_CONTROL } });
   }
 
-  /* Settings are read on every public page load. A short edge cache removes a
-     D1 round trip for almost every visitor without ever keeping a change back
-     for more than SETTINGS_CACHE's TTL. */
-  return cachedResponse(request, async () => {
-    await ensureSchema(env);
-    const settings = await readSettings(env);
-    return Response.json(
-      { settings: publicSettings(settings) },
-      {
-        headers: {
-          "cache-control": SETTINGS_CACHE,
-          "content-type": "application/json; charset=utf-8",
-          "x-content-type-options": "nosniff"
-        }
-      }
-    );
+  /* Settings are read on every public page load. Same policy as the feeds
+     (../_lib/edge-cache.js): the browser revalidates with an ETag, the edge
+     keeps the body for half a minute, and the client's `?v=<content version>`
+     makes a saved change immediately visible. */
+  return cachedJson(request, {
+    cacheControl: SETTINGS_CACHE,
+    make: async () => {
+      await ensureSchema(env);
+      const settings = await readSettings(env);
+      return JSON.stringify({ settings: publicSettings(settings) });
+    }
   });
 }
 
@@ -154,6 +158,9 @@ export async function onRequestPut({ request, env }) {
   }
 
   await ensureSchema(env);
+  /* A site name, Telegram link, Live chat link or ad change is page content,
+     so the public feeds' cache key moves with it. */
+  await bumpCatalogueVersion(env);
   let settings = await writeSettings(env, patch);
   if (Object.keys(ads).length) settings = await writeAdSettings(env, ads);
 

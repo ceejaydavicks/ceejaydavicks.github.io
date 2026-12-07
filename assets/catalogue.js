@@ -4,16 +4,21 @@
    Loaded once per page as a classic (defer) script so both the shared nav and
    the page's own module can use it. It provides:
 
-   - a single in-flight promise: the home page, watch page and shared nav no
-     longer each fetch /api/videos and /api/settings separately
+   - the current CONTENT VERSION first (`/api/version`, never cached), then
+     every feed URL carries it as `?v=<version>`
+   - a single in-flight promise per page load: the home page, watch page and
+     shared nav no longer each fetch /api/videos and /api/settings separately
    - an 8s per-attempt timeout with up to 3 attempts and a short backoff
    - 24-row pages fetched in parallel, deduped by id (a stale edge-cache page
      can never produce a duplicate card)
-   - a short sessionStorage cache so moving to the watch page paints instantly
    - a public detail endpoint for the playable URL, prefetchable on card hover
 
-   All responses rely on the edge Cache-Control header; the browser shuffle
-   still happens locally, so a cached list is safe to share between visitors.
+   No video list is ever reused on a normal page load: the old sessionStorage
+   copy meant a fresh upload stayed invisible in a tab that had already loaded
+   the feed. The list is fetched from the server on every load (a cheap 304
+   when nothing changed), and because the URL carries the content version a
+   write from /admin or the Telegram bot can never be answered from an older
+   cached copy.
    ========================================================================== */
 (function () {
   "use strict";
@@ -23,21 +28,18 @@
   var BACKOFF_MS = [200, 600];
   var PAGE_SIZE = 24;
   var MAX_PAGES = 40;
-  var TTL_MS = 60000;
-
-  /* v5: the public API no longer carries upload dates. Bumping these keys
-     stops a tab from reusing a sessionStorage row written by an older build,
-     which would otherwise put created_at back in the browser. */
-  var CACHE_KEY = "bootymansion.catalogue.v5";
-  var SETTINGS_KEY = "bootymansion.settings.v4";
-  var DETAIL_PREFIX = "bootymansion.detail.v2.";
-  /* Cache-buster for the edge cache: an entry written by the previous deploy
-     still contains created_at, so use a fresh URL for this response shape.
-     The server ignores the parameter; it only changes the cache key. */
+  /* Prefetched detail rows are keyed by content version too, so a version
+     bump (edit, delete, pin) can never be answered from a stale prefetch. */
+  var DETAIL_PREFIX = "bootymansion.detail.v3.";
+  /* Cache-key markers the server ignores: `shape` separates response shapes
+     written by older deploys, `v` is the database content version. */
   var SHAPE = "shape=nodates2";
+  var VERSION_PATH = "/api/version";
 
   var catalogueInflight = null;
   var settingsInflight = null;
+  var versionInflight = null;
+  var contentVersion = "";
   var details = new Map();
   var warmedHosts = new Set();
 
@@ -64,29 +66,14 @@
     return new Promise(function (resolve) { window.setTimeout(resolve, ms); });
   }
 
-  function readCache(key) {
-    try {
-      var raw = window.sessionStorage.getItem(key);
-      if (!raw) return null;
-      var entry = JSON.parse(raw);
-      if (!entry || !Number.isFinite(entry.at) || Date.now() - entry.at > TTL_MS) return null;
-      return entry.value;
-    } catch (error) {
-      return null;
-    }
-  }
-
-  function writeCache(key, value) {
-    try {
-      window.sessionStorage.setItem(key, JSON.stringify({ at: Date.now(), value: value }));
-    } catch (error) {
-      /* Private mode / storage full: the in-memory promise still dedupes. */
-    }
-  }
-
   /* One GET, retried on network errors, 5xx, bad JSON or an 8s timeout.
-     4xx is retried too — a transient edge error often looks like one. */
-  async function fetchJson(url) {
+     4xx is retried too — a transient edge error often looks like one.
+     `cache: "no-cache"` means the browser may keep a copy but must ask before
+     using it — exactly the server's own Cache-Control, stated twice on
+     purpose. The version request is `no-store`: it must never be answered
+     from the browser's cache at all. */
+  async function fetchJson(url, options) {
+    var mode = (options && options.cache) || "no-cache";
     var lastError = null;
     for (var attempt = 0; attempt < ATTEMPTS; attempt += 1) {
       var controller = new AbortController();
@@ -95,7 +82,7 @@
         var response = await window.fetch(url, {
           headers: { accept: "application/json" },
           credentials: "same-origin",
-          cache: "default",
+          cache: mode,
           signal: controller.signal
         });
         if (!response.ok) throw new Error(url + " responded " + response.status);
@@ -110,18 +97,48 @@
     throw lastError || new Error("Request failed");
   }
 
-  function pageUrl(offset) {
-    return "/api/videos?limit=" + PAGE_SIZE + "&offset=" + offset + "&" + SHAPE;
+  /* The database's content version, fetched first and never cached. If the
+     request fails the feeds are still requested (without `v`) rather than the
+     page going blank: the server's own no-cache policy still applies. */
+  function loadVersion() {
+    if (contentVersion) return Promise.resolve(contentVersion);
+    if (!versionInflight) {
+      versionInflight = fetchJson(VERSION_PATH, { cache: "no-store" })
+        .then(function (payload) {
+          var value = Number(payload && payload.version);
+          contentVersion = Number.isFinite(value) && value > 0 ? String(Math.trunc(value)) : "";
+          return contentVersion;
+        })
+        .catch(function () {
+          versionInflight = null;
+          return "";
+        });
+    }
+    return versionInflight;
+  }
+
+  function versionParam(version) {
+    return version ? "v=" + encodeURIComponent(version) : "";
+  }
+
+  function withParams(path, params) {
+    var query = params.filter(Boolean).join("&");
+    return query ? path + "?" + query : path;
+  }
+
+  function pageUrl(offset, version) {
+    return withParams("/api/videos", [
+      "limit=" + PAGE_SIZE,
+      "offset=" + offset,
+      SHAPE,
+      versionParam(version)
+    ]);
   }
 
   async function loadCatalogue() {
-    var cached = readCache(CACHE_KEY);
-    if (cached && Array.isArray(cached.videos)) {
-      warmThumbnailHosts(cached.videos);
-      return cached;
-    }
-
-    var first = await fetchJson(pageUrl(0));
+    /* Fresh on every page load — there is no stored list to reuse. */
+    var version = await loadVersion();
+    var first = await fetchJson(pageUrl(0, version));
     var rows = Array.isArray(first && first.videos) ? first.videos.slice() : [];
     var total = Number(first && first.total) || rows.length;
     var limit = Number(first && first.limit) || PAGE_SIZE;
@@ -134,7 +151,9 @@
       for (var offset = limit; offset < total && offsets.length < MAX_PAGES; offset += limit) {
         offsets.push(offset);
       }
-      var results = await Promise.allSettled(offsets.map(function (o) { return fetchJson(pageUrl(o)); }));
+      var results = await Promise.allSettled(offsets.map(function (o) {
+        return fetchJson(pageUrl(o, version));
+      }));
       results.forEach(function (result) {
         if (result.status === "fulfilled" && Array.isArray(result.value && result.value.videos)) {
           rows = rows.concat(result.value.videos);
@@ -153,9 +172,7 @@
 
     warmThumbnailHosts(rows);
 
-    var value = { videos: rows, total: total, partial: rows.length < total };
-    writeCache(CACHE_KEY, value);
-    return value;
+    return { videos: rows, total: total, partial: rows.length < total, version: version };
   }
 
   function load() {
@@ -168,16 +185,17 @@
     return catalogueInflight;
   }
 
-  /* Settings are decorative; a failure must never blank the page. */
+  /* Settings are decorative; a failure must never blank the page. Fetched once
+     per page load and never kept in sessionStorage: a saved Live chat link or
+     Telegram link has to be live on the next page view, not a minute later. */
   function settings() {
-    var cached = readCache(SETTINGS_KEY);
-    if (cached) return Promise.resolve(cached);
     if (!settingsInflight) {
-      settingsInflight = fetchJson("/api/settings")
+      settingsInflight = loadVersion()
+        .then(function (version) {
+          return fetchJson(withParams("/api/settings", [versionParam(version)]));
+        })
         .then(function (payload) {
-          var value = (payload && payload.settings) || {};
-          writeCache(SETTINGS_KEY, value);
-          return value;
+          return (payload && payload.settings) || {};
         })
         .catch(function () {
           settingsInflight = null;
@@ -195,7 +213,10 @@
     var key = normaliseId(id);
     if (!key) return Promise.resolve(null);
     if (details.has(key)) return details.get(key);
-    var promise = fetchJson("/api/videos/" + encodeURIComponent(key) + "?" + SHAPE)
+    var promise = loadVersion()
+      .then(function (version) {
+        return fetchJson(withParams("/api/videos/" + encodeURIComponent(key), [SHAPE, versionParam(version)]));
+      })
       .then(function (payload) { return (payload && payload.video) || null; })
       .catch(function () { details.delete(key); return null; });
     details.set(key, promise);
@@ -208,11 +229,17 @@
     var key = normaliseId(id);
     if (!key) return null;
     try {
-      var raw = window.sessionStorage.getItem(DETAIL_PREFIX + key);
+      /* Keyed by content version: a prefetch from before an edit is ignored
+         instead of painting an old title or picture. */
+      var raw = window.sessionStorage.getItem(detailKey(key));
       return raw ? JSON.parse(raw) : null;
     } catch (error) {
       return null;
     }
+  }
+
+  function detailKey(key) {
+    return DETAIL_PREFIX + (contentVersion || "0") + "." + key;
   }
 
   var prefetchedHtml = new Set();
@@ -225,7 +252,18 @@
     detail(key).then(function (video) {
       if (!video) return;
       try {
-        window.sessionStorage.setItem(DETAIL_PREFIX + key, JSON.stringify(video));
+        window.sessionStorage.setItem(detailKey(key), JSON.stringify(video));
+        /* One old prefetch is dropped with every new one, so the per-version
+           keys cannot pile up in a long session. */
+        var stale = window.sessionStorage.getItem(DETAIL_PREFIX + "index");
+        var list = [];
+        try { list = JSON.parse(stale || "[]"); } catch (error) { list = []; }
+        list.push(detailKey(key));
+        if (list.length > 24) {
+          var old = list.shift();
+          window.sessionStorage.removeItem(old);
+        }
+        window.sessionStorage.setItem(DETAIL_PREFIX + "index", JSON.stringify(list));
       } catch (error) { /* storage full */ }
     });
     if (!prefetchedHtml.has(key)) {
@@ -239,19 +277,29 @@
     }
   }
 
+  /* Only in-page state: the persistent caches are gone, so there is nothing
+     stored to clear except the prefetched details. */
   function clear() {
     catalogueInflight = null;
     settingsInflight = null;
+    versionInflight = null;
+    contentVersion = "";
     details.clear();
     try {
-      window.sessionStorage.removeItem(CACHE_KEY);
-      window.sessionStorage.removeItem(SETTINGS_KEY);
+      var prefixLength = DETAIL_PREFIX.length;
+      var stale = [];
+      for (var i = 0; i < window.sessionStorage.length; i += 1) {
+        var name = window.sessionStorage.key(i);
+        if (name && name.indexOf(DETAIL_PREFIX) === 0 && name.length > prefixLength) stale.push(name);
+      }
+      stale.forEach(function (name) { window.sessionStorage.removeItem(name); });
     } catch (error) { /* private mode */ }
   }
 
   window.Catalogue = {
     load: load,
     settings: settings,
+    version: loadVersion,
     detail: detail,
     cachedDetail: cachedDetail,
     prefetch: prefetch,

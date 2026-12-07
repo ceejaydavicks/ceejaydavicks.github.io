@@ -673,3 +673,47 @@ export async function writeSettings(env, patch) {
   if (statements.length) await env.DB.batch(statements);
   return readSettings(env);
 }
+
+/* ---- catalogue content version -----------------------------------------
+   One integer in the settings table, bumped by EVERY write that can change
+   what the public pages show: adding, editing, deleting or pinning a video
+   from /admin, the same operations from the Telegram bot, and a catalogue
+   mirror sync that added rows. It is the cache key for the public JSON APIs
+   (the browser appends `?v=<version>`), so a bump makes every cached feed
+   unreachable without purging anything: the browser's copy, the edge's short
+   shared cache and any intermediate proxy simply miss.
+
+   Bumping and reading are both a single row, so the cost is one indexed D1
+   lookup per request — far less than the query it protects. */
+
+export const CATALOGUE_VERSION_KEY = "catalogue_version";
+
+/* The current version. A database that has never been bumped reads as 1. */
+export async function readCatalogueVersion(env) {
+  const row = await env.DB
+    .prepare("SELECT value FROM settings WHERE key = ?")
+    .bind(CATALOGUE_VERSION_KEY)
+    .first();
+  const value = Number(row && row.value);
+  return Number.isFinite(value) && value > 0 ? Math.trunc(value) : 1;
+}
+
+/* Must run BEFORE the write it describes: the new version then points at the
+   cache entry the write is about to invalidate, never at the one it just
+   filled. A failure here must not block the write itself — the worst case is
+   that a page keeps a copy for the length of the edge cache. */
+export async function bumpCatalogueVersion(env) {
+  try {
+    await env.DB
+      .prepare(
+        "INSERT INTO settings (key, value, updated_at) VALUES (?, '2', datetime('now')) " +
+          "ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT), " +
+          "updated_at = datetime('now')"
+      )
+      .bind(CATALOGUE_VERSION_KEY)
+      .run();
+    return true;
+  } catch (error) {
+    return false;
+  }
+}

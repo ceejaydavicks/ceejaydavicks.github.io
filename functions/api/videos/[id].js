@@ -9,6 +9,7 @@
 import { isAdminRequest } from "../../_lib/auth.js";
 import { embedThumbnail } from "../../_lib/catalogue.js";
 import {
+  bumpCatalogueVersion,
   deleteVideo,
   ensureSchema,
   getVideo,
@@ -18,7 +19,7 @@ import {
   updateVideo
 } from "../../_lib/db.js";
 import { deleteTelegramPost } from "../../_lib/telegram.js";
-import { cachedResponse, DETAIL_CACHE } from "../../_lib/edge-cache.js";
+import { cachedJson, DETAIL_CACHE } from "../../_lib/edge-cache.js";
 import { fail } from "../../_lib/http.js";
 import { rowToInput, validateVideoInput } from "../../_lib/validate.js";
 
@@ -98,6 +99,7 @@ export async function onRequestPut({ request, env, params }) {
     }
   }
 
+  await bumpCatalogueVersion(env);
   const video = await updateVideo(env, id, parsed.values);
   return Response.json({ video }, { headers: { "cache-control": "no-store" } });
 }
@@ -142,6 +144,7 @@ export async function onRequestPatch({ request, env, params }) {
     parsed.values.thumb_source = existing.thumb_source || "";
   }
 
+  await bumpCatalogueVersion(env);
   const video = await updateVideo(env, id, parsed.values);
   return Response.json({ video }, { headers: { "cache-control": "no-store" } });
 }
@@ -160,6 +163,7 @@ export async function onRequestDelete({ request, env, params }) {
   // behind otherwise: deleting in the panel means deleting everywhere.
   const refs = await getVideoSourceRefs(env, id);
   const removedFiles = await removeStoredFiles(env, existing);
+  await bumpCatalogueVersion(env);
   await deleteVideo(env, id);
   const channelPostRemoved = await deleteTelegramPost(env, refs);
 
@@ -178,25 +182,19 @@ export async function onRequestGet({ request, env, params }) {
   const id = parseId(params);
   if (!id) return fail("Invalid video id");
 
-  /* The watch page and card hover both ask for this one row. A short edge
-     cache keeps repeat visits off D1 while an admin edit still shows up
-     within a minute. */
-  return cachedResponse(request, async () => {
-    await ensureSchema(env);
-    const video = await getVideo(env, id);
-    if (!video || (!video.video_url && !video.embed_url)) return fail("Video not found", 404);
+  /* The watch page and card hover both ask for this one row. Same policy as
+     the list: revalidate in the browser, half a minute at the edge, and the
+     client's `?v=<content version>` makes an edit unreachable immediately. */
+  return cachedJson(request, {
+    cacheControl: DETAIL_CACHE,
+    make: async () => {
+      await ensureSchema(env);
+      const video = await getVideo(env, id);
+      if (!video || (!video.video_url && !video.embed_url)) return fail("Video not found", 404);
 
-    /* Public detail: playable URL and description, but never an upload date.
-       The admin panel gets its dates from the authenticated ?all=1 list. */
-    return Response.json(
-      { video: publicVideo(video) },
-      {
-        headers: {
-          "cache-control": DETAIL_CACHE,
-          "content-type": "application/json; charset=utf-8",
-          "x-content-type-options": "nosniff"
-        }
-      }
-    );
+      /* Public detail: playable URL and description, but never an upload date.
+         The admin panel gets its dates from the authenticated ?all=1 list. */
+      return JSON.stringify({ video: publicVideo(video) });
+    }
   });
 }

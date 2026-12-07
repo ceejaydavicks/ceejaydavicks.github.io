@@ -178,6 +178,7 @@
       <span class="footer-badge">18+ only</span>
       <div class="footer-socials">
         <a class="footer-telegram" data-telegram href="#telegram"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m22 2-7 20-4-9-9-4Z"></path><path d="M22 2 11 13"></path></svg><span>Telegram</span></a>
+        <a class="footer-telegram footer-live" data-cam-girls href="#" hidden aria-label="Live chat (sponsored)"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 11.5a8.5 8.5 0 0 1-12.6 7.4L3.5 20l1.2-4.2A8.5 8.5 0 1 1 20.5 11.5Z"></path><path d="M8.6 11.5h.01M12 11.5h.01M15.4 11.5h.01"></path></svg><span>Live chat</span></a>
       </div>
     </div>
   </footer>
@@ -559,28 +560,56 @@
       };
     }
 
-    /* Proper Fisher-Yates: every permutation is equally likely, so the first
-       eight are never weighted towards the newest uploads. */
-    function fisherYates(list, random) {
-      const shuffled = list.slice();
-      for (let i = shuffled.length - 1; i > 0; i -= 1) {
-        const j = Math.floor(random() * (i + 1));
-        const swap = shuffled[i];
-        shuffled[i] = shuffled[j];
-        shuffled[j] = swap;
+    /* ---- stable per-video sort key -------------------------------------
+       A shuffle used to be a Fisher-Yates pass over the whole list, so the
+       moment a new video arrived EVERY card moved: the feed was technically
+       correct but the page the visitor was reading was gone. Instead each
+       video gets a sorted key derived from the session seed and its own id
+       (`shuffleKey`), and the list is sorted by that key:
+
+       - the same seed + the same id always produce the same key, so the order
+         stays stable for the whole session (and across reloads, because the
+         seed is kept in sessionStorage)
+       - an id that was not in the list before simply slots in where its key
+         falls, and nothing else moves — a new upload appears without the
+         visitor clearing, refreshing hard, or losing their place
+       - the key does not depend on the list length or on a row's position, so
+         pagination and the home/Library split stay consistent
+       -------------------------------------------------------------------- */
+    function mix32(value) {
+      let next = (value >>> 0) ^ 0x9e3779b9;
+      next = Math.imul(next ^ (next >>> 16), 0x85ebca6b);
+      next = Math.imul(next ^ (next >>> 13), 0xc2b2ae35);
+      return (next ^ (next >>> 16)) >>> 0;
+    }
+
+    /* FNV-1a over the id: a stable 32-bit fingerprint of the video itself. */
+    function idHash(id) {
+      const text = String(id == null ? "" : id);
+      let hash = 0x811c9dc5;
+      for (let i = 0; i < text.length; i += 1) {
+        hash ^= text.charCodeAt(i);
+        hash = Math.imul(hash, 0x01000193) >>> 0;
       }
-      return shuffled;
+      return hash >>> 0;
+    }
+
+    const keySalt = "bootymansion.stable-order.v1";
+    function shuffleKeyFor(video, seed, salt) {
+      return mix32(idHash(`${salt}:${video && video.id}`) ^ mix32((seed >>> 0) ^ salt));
+    }
+
+    /* Sorts by the per-video key, then breaks the (astronomically unlikely)
+       tie with the id so the order is fully deterministic. */
+    function stableShuffle(list, seed, salt) {
+      return list
+        .map((video) => ({ video, key: shuffleKeyFor(video, seed, salt) }))
+        .sort((a, b) => (a.key - b.key) || String(a.video.id).localeCompare(String(b.video.id)))
+        .map((entry) => entry.video);
     }
 
     const isPinned = (video) => Boolean(video.pinned || video.featured);
 
-    /* Pinned videos keep their admin order at the front; only the rest is
-       shuffled. Then at least two of this shelf's newest uploads are placed
-       in the first eight without ever moving a pinned video.
-
-       After that the list is woven into a mixed Shorts/Movies order, which is
-       what the home feed and the Library show: a pure random shuffle leaves
-       clumps of one type, and the feed is read top to bottom. */
     /* At least two of the newest uploads sit somewhere in the first eight.
        Odd for odd's sake it is not: the Shorts / Movies pages keep exactly the
        rule they always had. Swaps happen in place and return the same array. */
@@ -613,10 +642,12 @@
       return result;
     }
 
-    function shuffleShelf(list, random) {
+    /* `seed` + `salt` replace the old PRNG: the same pair always yields the
+       same order, and a new video slots in where its key falls. */
+    function shuffleShelf(list, seed, salt) {
       const pinned = list.filter(isPinned);
-      const rest = fisherYates(list.filter((video) => !isPinned(video)), random);
-      return promoteRecent(pinned.concat(rest), pinned.length, random);
+      const rest = stableShuffle(list.filter((video) => !isPinned(video)), seed, salt);
+      return promoteRecent(pinned.concat(rest), pinned.length, seededRandom((seed >>> 0) ^ salt));
     }
 
     /* How many of one type may sit next to each other before the mix forces a
@@ -625,18 +656,6 @@
        only steps in when it genuinely improves on what is there. */
     const MAX_RUN = 3;
 
-    function longestRun(list) {
-      let best = 0;
-      let run = 0;
-      let previous = null;
-      list.forEach((video) => {
-        const kind = videoKind(video);
-        run = kind === previous ? run + 1 : 1;
-        previous = kind;
-        if (run > best) best = run;
-      });
-      return best;
-    }
 
     /* Proportional interleave. Each type keeps its shuffled order and gets an
        even spread across the whole feed: video i of a type sits at
@@ -646,112 +665,19 @@
        (groups of four) instead of ten Movies in a row.
        Both starting types are built and the tidier one wins, so an imbalanced
        library is spaced as evenly as its numbers allow. */
-    function mergeKinds(shorts, movies, shortsFirst) {
-      const first = shortsFirst ? shorts : movies;
-      const second = shortsFirst ? movies : shorts;
-      const out = [];
-      let firstIndex = 0;
-      let secondIndex = 0;
-      while (firstIndex < first.length || secondIndex < second.length) {
-        const firstKey = firstIndex < first.length ? (firstIndex + 0.5) / first.length : Infinity;
-        const secondKey = secondIndex < second.length ? (secondIndex + 0.5) / second.length : Infinity;
-        /* A tie takes the second type, so an even library alternates. */
-        out.push(firstKey <= secondKey ? first[firstIndex++] : second[secondIndex++]);
-      }
-      return out;
-    }
 
     /* Greedy interleave with a hard cap: always take the type with more
        videos left, unless that would extend the run past `cap`. It is optimal
        whenever a capped order exists (it only stalls when the cap is lower
        than the mix allows: 73 Movies and 47 Shorts cannot achieve a cap of 2),
        and it is the safety net behind the proportional merge. */
-    function cappedMerge(shorts, movies, cap, startsWithShort) {
-      const counts = [shorts.length, movies.length];
-      const queues = [shorts.slice(), movies.slice()];
-      const out = [];
-      let lastKind = startsWithShort ? -1 : 0;
-      let run = 0;
-      while (out.length < shorts.length + movies.length) {
-        const can = (kind) => counts[kind] > 0 && !(kind === lastKind && run >= cap);
-        let kind;
-        if (!can(0) && !can(1)) kind = counts[0] ? 0 : 1;
-        else if (!can(0)) kind = 1;
-        else if (!can(1)) kind = 0;
-        else if (counts[0] !== counts[1]) kind = counts[0] > counts[1] ? 0 : 1;
-        else kind = lastKind === 0 ? 1 : 0;
-        out.push(queues[kind].shift());
-        counts[kind] -= 1;
-        run = kind === lastKind ? run + 1 : 1;
-        lastKind = kind;
-      }
-      return out;
-    }
 
-    function interleaveKinds(list) {
-      const shorts = [];
-      const movies = [];
-      list.forEach((video) => (videoKind(video) === "short" ? shorts : movies).push(video));
-      if (!shorts.length || !movies.length) return list.slice();
-
-      /* The shuffled list's own first card picks the starting type when both
-         options are equally tidy, so two loads still open differently. */
-      const startsWithShort = videoKind(list[0]) === "short";
-      const a = mergeKinds(shorts, movies, startsWithShort);
-      const b = mergeKinds(shorts, movies, !startsWithShort);
-      let best = longestRun(b) < longestRun(a) ? b : a;
-
-      /* Best run length this mix can possibly have: the majority split by one
-         gap more than the minority count. */
-      const cap = Math.max(1, Math.ceil(Math.max(shorts.length, movies.length) / (Math.min(shorts.length, movies.length) + 1)));
-      if (longestRun(best) > cap) {
-        const c = cappedMerge(shorts, movies, cap, startsWithShort);
-        const d = cappedMerge(shorts, movies, cap, !startsWithShort);
-        const fixed = longestRun(d) < longestRun(c) ? d : c;
-        if (longestRun(fixed) < longestRun(best)) best = fixed;
-      }
-      return best;
-    }
 
     /* Last resort for the few orders the merge cannot get under the cap: find
        the first overlong run, trade its card with one of the other type that
        makes the whole list tidier, and repeat. A swap keeps every video (the
        home feed must stay the Library's first N), never touches a pinned card,
        and never increases the worst run — so this only ever improves the mix. */
-    function repairRuns(list, cap, protectedCount = 0) {
-      const out = list.slice();
-      for (let guard = 0; guard < 120; guard += 1) {
-        if (longestRun(out) <= cap) return out;
-        let run = 1;
-        let index = -1;
-        for (let i = 1; i < out.length; i += 1) {
-          run = videoKind(out[i]) === videoKind(out[i - 1]) ? run + 1 : 1;
-          if (run > cap) { index = i; break; }
-        }
-        if (index < 0) return out;
-        const needed = videoKind(out[index]) === "short" ? "movie" : "short";
-
-        let fallback = -1;
-        let chosen = -1;
-        let chosenRun = longestRun(out);
-        for (let j = protectedCount; j < out.length; j += 1) {
-          if (j === index || videoKind(out[j]) !== needed) continue;
-          const trial = out.slice();
-          const swap = trial[index];
-          trial[index] = trial[j];
-          trial[j] = swap;
-          const runLength = longestRun(trial);
-          if (runLength < chosenRun) { chosen = j; chosenRun = runLength; break; }
-          if (fallback < 0 && runLength <= chosenRun) fallback = j;
-        }
-        const partner = chosen >= 0 ? chosen : fallback;
-        if (partner < 0) return out;
-        const swap = out[index];
-        out[index] = out[partner];
-        out[partner] = swap;
-      }
-      return out;
-    }
 
     /* The mixed feed's recency rule: the newest upload that is not in the
        first eight is traded into the head, in place, for whatever card holds
@@ -779,22 +705,6 @@
       return list;
     }
 
-    /* Run length this mix can actually reach, given both types. */
-    function runCapFor(list) {
-      const shorts = list.filter(isShort).length;
-      const movies = list.length - shorts;
-      if (!shorts || !movies) return list.length;
-      return Math.max(1, Math.ceil(Math.max(shorts, movies) / (Math.min(shorts, movies) + 1)));
-    }
-
-    /* Only swaps in the interleave when it shortens the worst run; an order
-       that is already well mixed (or a filter that only has one type) is left
-       exactly as the shuffle made it. */
-    function mixKinds(list) {
-      if (list.length < 2) return list.slice();
-      const mixed = interleaveKinds(list);
-      return longestRun(mixed) < longestRun(list) ? mixed : list.slice();
-    }
 
     const isFilterActive = () => state.chip !== "All" || Boolean(state.query.trim());
 
@@ -915,29 +825,29 @@
         mixedHome = mixedFeed.slice(0, homeFeedSize(mixedFeed.length));
       } else {
         /* Pinned videos keep their admin order at the front; everything else
-           is shuffled and then mixed by type. */
+           is ordered by its own stable key (see stableShuffle). That order is
+           the final one: it is NOT re-interleaved, re-paired or repaired as a
+           whole, because those passes re-pair the two streams and would move
+           almost every card whenever one video is added. Each video's place
+           depends only on the session seed and its own id, so a new upload
+           slots in without disturbing the rest.
+
+           "Two of the newest uploads in the first eight" is still honoured.
+           It is applied to the head of the feed only, as an in-place swap with
+           a same-type card (so the cadence is untouched), and the Library
+           below is the very same array — the home feed stays its first N. */
         const pinned = PINNED_FIRST.filter(isPinned);
-        const rest = mixKinds(fisherYates(PINNED_FIRST.filter((video) => !isPinned(video)), seededRandom(seed ^ 0x9e3779b9)));
+        const rest = stableShuffle(PINNED_FIRST.filter((video) => !isPinned(video)), seed, 0x51ed270b);
         mixedFeed = pinned.concat(rest);
 
-        /* The home feed is the head of this list, so repairing the whole list
-           keeps the cut inside the same mixing promise. */
         const size = homeFeedSize(mixedFeed.length);
-        mixedFeed = repairRuns(mixedFeed, runCapFor(mixedFeed), pinned.length);
-
-        mixedHome = mixedFeed.slice(0, size);
-
-        /* "Two of the newest uploads in the first eight" is applied to the home
-           feed (that is the feed the rule is about) and to the Library, in
-           place and per type, so the mixing order is preserved. */
-        bringRecentIntoHead(mixedHome, pinned.length, 2);
         bringRecentIntoHead(mixedFeed, pinned.length, 2);
         mixedHome = mixedFeed.slice(0, size);
       }
       /* Shorts / Movies pages keep their own single-type stream. */
       catalogueFeed = state.sort === "newest"
         ? newestFor(state.view)
-        : shuffleShelf(poolFor(state.view), seededRandom(seed ^ 0xc2b2ae35));
+        : shuffleShelf(poolFor(state.view), seed, 0xc2b2ae35);
     }
     rebuildOrders();
 
@@ -1412,6 +1322,9 @@
       return list.slice().sort((a, b) => (rank(b) - rank(a)) || (at(b) - at(a)));
     }
 
+    /* Shorts and Movies are no longer chips, but an old bookmark such as
+       /?chip=Shorts must still land on something sensible: the filter still
+       understands both names even though the row no longer offers them. */
     function matchesFilter(video) {
       const query = state.query.trim().toLowerCase();
       const chip = state.chip;
@@ -1439,8 +1352,9 @@
     function renderChips() {
       const bar = $("#chips");
       if (chipsShell) chipsShell.hidden = state.view !== "home";
-      /* All, Newest, Shorts, Movies, then the tag chips. */
-      const labels = ["All", "Newest", "Shorts", "Movies", ...categories];
+      /* All, Newest, then the tag chips. Shorts and Movies are views of their
+         own (bottom bar + drawer), not filters of the home feed. */
+      const labels = ["All", "Newest", ...categories];
       bar.replaceChildren();
       labels.forEach((label) => {
         const chip = document.createElement("button");
@@ -1631,7 +1545,7 @@
           /* Category chips: newest to oldest, never shuffled. */
           const byDate = BY_RECENCY.filter(matchesFilter);
           items = SHUFFLE_CATEGORIES
-            ? shuffleShelf(byDate, seededRandom(seed ^ 0x27d4eb2f))
+            ? shuffleShelf(byDate, seed, 0x27d4eb2f)
             : byDate;
           $("#filtered-title").textContent = state.chip;
         }
@@ -1666,7 +1580,7 @@
         /* Category pages: newest to oldest, no shuffle. */
         const byDate = BY_RECENCY.filter(matchesFilter);
         items = SHUFFLE_CATEGORIES
-          ? shuffleShelf(byDate, seededRandom(seed ^ 0x27d4eb2f))
+          ? shuffleShelf(byDate, seed, 0x27d4eb2f)
           : byDate;
       } else {
         /* The Library is the whole mixed order (Shorts and Movies interleaved);

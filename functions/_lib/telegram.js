@@ -33,7 +33,8 @@ import {
   setVideoFlags,
   findVideoByTelegram,
   findVideoBySourceUrl,
-  getVideoSourceRefs
+  getVideoSourceRefs,
+  bumpCatalogueVersion
 } from "./db.js";
 import { cleanText, fail, json } from "./http.js";
 import { validateVideoInput } from "./validate.js";
@@ -258,6 +259,9 @@ async function createEntry(env, fields) {
   if (fields.tg_message_id !== undefined) values.tg_message_id = fields.tg_message_id;
   if (fields.source_url !== undefined) values.source_url = fields.source_url;
 
+  /* Every bot publish is a new public video, so the cache key moves first —
+     exactly like an upload from /admin. */
+  await bumpCatalogueVersion(env);
   try {
     return await insertVideo(env, values);
   } catch (error) {
@@ -821,6 +825,7 @@ async function handleCommand(env, message, chatId, text) {
     }
 
     const refs = await getVideoSourceRefs(env, id);
+    await bumpCatalogueVersion(env);
     await deleteVideo(env, id);
 
     let extra = "";
@@ -844,6 +849,7 @@ async function handleCommand(env, message, chatId, text) {
       await reply(env, chatId, `No video with id #${id}.`);
       return;
     }
+    await bumpCatalogueVersion(env);
     await reply(env, chatId, `Featured ✅ ${video.title} (#${video.id})`);
     return;
   }
