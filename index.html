@@ -1083,10 +1083,13 @@
       return wrap;
     }
 
-    function createVideoCard(video, { variant = "masonry", eager = false } = {}) {
+    function createVideoCard(video, { eager = false } = {}) {
       const card = document.createElement("article");
-      card.className = `media-card video-card ${variant === "movie" ? "movie-card" : "masonry-card"}`;
-      card.append(createPoster(video, { variant: "card", eager }));
+      /* ONE card component for every grid. The card keeps its own shape from
+         the poster's --ar, so a vertical video is tall and a landscape one is
+         wide without needing a second card style that could drift. */
+      card.className = "media-card video-card masonry-card";
+      card.append(createPoster(video, { eager }));
 
       const body = document.createElement("div");
       body.className = "card__body";
@@ -1163,11 +1166,14 @@
       /* The slot is the seam between the feed's two blocks: after card eight,
          before the rest. Once an ad is mounted its place is frozen (moving it
          would detach it from the network's script). */
-      if (slot.dataset.mounted !== "1" && more && more.parentNode) {
+      if (more && more.parentNode) {
+        /* Never re-inserted while it is already the seam (that is the one case
+           where moving it could disturb a live ad); it is put back if another
+           view borrowed it, or if the home feed is being re-rendered. */
         if (slot.previousElementSibling !== grid || slot.nextElementSibling !== more) {
           more.parentNode.insertBefore(slot, more);
         }
-      } else if (slot.dataset.mounted !== "1" && end && slot.nextElementSibling !== end) {
+      } else if (end && slot.nextElementSibling !== end) {
         end.parentNode.insertBefore(slot, end);
       }
       if (slot.dataset.mounted !== "1") slot.hidden = false;
@@ -1181,14 +1187,18 @@
     function placeNativeSlot(grid) {
       const slot = $(".ad-native-slot");
       if (!slot || !grid || !grid.parentNode) return;
-      if (grid.id === "discover-grid") {
-        placeHomeNativeSlot(grid);
-        return;
+      /* The home feed's slot is a seam between its two blocks, so it is placed
+         against the feed as a whole, not against whichever block is filling. */
+      if (grid.id === "discover-grid" || grid.dataset.feedsInto === "discover-grid") {
+        const first = document.getElementById("discover-grid");
+        if (first) {
+          placeHomeNativeSlot(first);
+          return;
+        }
       }
-      /* A mounted slot is never moved again (see resetNativeSlot). */
-      if (slot.dataset.mounted === "1") return;
       /* Moving the node never removes an ad that is already inside it, so a
-         mounted slot follows the grid of the view being rendered. */
+         mounted slot follows the grid of the view being rendered — even when
+         the view it came from (the home feed) is now hidden. */
       if (slot.previousElementSibling !== grid) {
         grid.parentNode.insertBefore(slot, grid.nextSibling);
       }
@@ -1208,8 +1218,8 @@
        ================================================================ */
     const masonryMobile = window.matchMedia("(max-width: 767px)");
 
-    function masonryColumnCount(grid) {
-      if (grid.classList.contains("grid-shorts")) return masonryMobile.matches ? 2 : 4;
+    /* 2 columns on a phone, 4 from 768px — the same rule for every grid. */
+    function masonryColumnCount() {
       return masonryMobile.matches ? 2 : 4;
     }
 
@@ -1229,7 +1239,7 @@
        min-height floor holds the old grid height during that rebuild so
        the document can never collapse and pull scrollY back to 0. */
     function ensureMasonryColumns(grid) {
-      const cols = masonryColumnCount(grid);
+      const cols = masonryColumnCount();
       if (grid._masonryColumns && grid._masonryColumns.length === cols) return grid._masonryColumns;
 
       const height = grid.getBoundingClientRect().height;
@@ -1290,7 +1300,7 @@
       masonryTimer = window.setTimeout(() => {
         document.querySelectorAll(".masonry-grid").forEach((grid) => {
           if (!grid._masonryCards || !grid._masonryCards.length) return;
-          const cols = masonryColumnCount(grid);
+          const cols = masonryColumnCount();
           if (grid._masonryColumns && grid._masonryColumns.length === cols) return;
           ensureMasonryColumns(grid);
         });
@@ -1320,13 +1330,13 @@
       return next;
     }
 
-    function appendVideoBatch(grid, items, { variant = "masonry", native = false } = {}) {
+    function appendVideoBatch(grid, items, { native = false } = {}) {
       if (!grid._masonryCards) grid._masonryCards = [];
       const additions = [];
       const offset = grid._videoCount || 0;
 
       items.forEach((video, index) => {
-        additions.push(createVideoCard(video, { variant, eager: offset + index < 2 }));
+        additions.push(createVideoCard(video, { eager: offset + index < 2 }));
       });
 
       grid._videoCount = offset + items.length;
@@ -1445,24 +1455,31 @@
       });
     }
 
-    function setGridVariant(grid, variant) {
-      grid.classList.toggle("grid-latest", variant === "movie");
-      grid.classList.toggle("grid-shorts", variant === "shorts");
-      grid.classList.toggle("masonry-grid", variant !== "movie");
+    /* Every list on the site — Movies, Shorts, Library, category, search,
+       Newest and the home feed — is the SAME masonry grid: two columns on a
+       phone, four from 768px, each card in the shortest column. The old
+       Movies-only "grid-latest" (a one-column list) is gone for good, so the
+       pages cannot drift apart again. */
+    function setGridVariant(grid) {
+      grid.classList.add("masonry-grid");
+      grid.classList.remove("grid-latest");
     }
 
     /* `onDone(grid)` runs once, on the batch that finishes the list. The home
        feed uses it to reveal the "View all videos" button; the Library has no
        footer of its own, so it simply stops. */
-    function showPaginatedGrid(grid, items, { variant = "masonry", native = false, continuesTo = "", onDone = null } = {}) {
+    function showPaginatedGrid(grid, items, { native = false, continuesTo = "", onDone = null } = {}) {
       pagerToken += 1;
       loadScheduled = false;
       if (loadObserver && loadSentinel) loadObserver.unobserve(loadSentinel);
-      setGridVariant(grid, variant);
+      setGridVariant(grid);
       resetGrid(grid);
       if (continuesTo) grid.dataset.continuesTo = continuesTo;
       else delete grid.dataset.continuesTo;
-      pager = { grid, items, variant, native, cursor: 0, loading: false, done: false, onDone };
+      /* The block after the ad seam belongs to the same feed as the grid it
+         continues, so the slot is still placed against the whole feed. */
+      if (continuesTo) $("#" + continuesTo)?.setAttribute("data-feeds-into", grid.id);
+      pager = { grid, items, native, cursor: 0, loading: false, done: false, onDone };
       loadSentinel.hidden = true;
       loadNextPage();
       /* One observer for the whole pager. A hidden sentinel (no more items)
@@ -1502,11 +1519,11 @@
         let target = batchTarget(pager.grid);
         const room = NATIVE_EVERY - (target._videoCount || 0);
         if (room > 0 && room < next.length) {
-          appendVideoBatch(target, next.slice(0, room), { variant: pager.variant });
+          appendVideoBatch(target, next.slice(0, room));
           target = batchTarget(target);
-          appendVideoBatch(target, next.slice(room), { variant: pager.variant });
+          appendVideoBatch(target, next.slice(room));
         } else {
-          appendVideoBatch(target, next, { variant: pager.variant });
+          appendVideoBatch(target, next);
         }
         /* The pager keeps reading from the block that has the cards. */
         pager.grid = target;
@@ -1591,7 +1608,6 @@
           }
           discoverSection.hidden = false;
           showPaginatedGrid($("#discover-grid"), mixedHome, {
-            variant: "masonry",
             /* The slot sits after card eight, and the feed continues below it
                in a second block so nothing is lost behind the ad. */
             native: true,
@@ -1602,7 +1618,6 @@
         }
 
         let items;
-        let variant = "masonry";
         if (state.chip === "Newest" && !state.query.trim()) {
           /* Newest: strictly newest to oldest, videos + Shorts together,
              with no pinned-first rule. */
@@ -1619,7 +1634,6 @@
             ? shuffleShelf(byDate, seededRandom(seed ^ 0x27d4eb2f))
             : byDate;
           $("#filtered-title").textContent = state.chip;
-          variant = state.chip === "Movies" ? "movie" : state.chip === "Shorts" ? "shorts" : "masonry";
         }
         if (!items.length) {
           empty.textContent = "No videos match this filter.";
@@ -1628,7 +1642,7 @@
         }
         filteredSection.hidden = false;
         /* Category / search / Newest pages: the slot follows the first 8 cards. */
-        showPaginatedGrid($("#filtered-grid"), items, { variant, native: true });
+        showPaginatedGrid($("#filtered-grid"), items, { native: true });
         return;
       }
 
@@ -1672,10 +1686,7 @@
          home feed, so it continues where the home feed stopped) and runs to the
          very last video. Shorts / Movies / category / search keep their slot
          after eight cards. */
-      showPaginatedGrid($("#catalogue-grid"), items, {
-        variant: state.view === "movies" ? "movie" : state.view === "shorts" ? "shorts" : "masonry",
-        native: true
-      });
+      showPaginatedGrid($("#catalogue-grid"), items, { native: true });
     }
 
     /* ================================================================
