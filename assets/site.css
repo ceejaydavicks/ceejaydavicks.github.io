@@ -1373,12 +1373,14 @@
   }
 
   @media (max-width: 767px) {
+    /* No fixed 3:4 any more: the poster keeps the video's own shape, which is
+       what puts a tall card under a tall video and a short one under a wide
+       video, so a landscape card cannot leave a hole beneath it. The height is
+       reserved from --ar before the picture arrives, so nothing reflows. */
     .masonry-card .poster {
-      aspect-ratio: 3 / 4;
+      aspect-ratio: var(--ar, 16 / 9);
       border-radius: 14px;
     }
-
-    .masonry-card .poster__media { object-fit: cover; }
 
     .masonry-card .poster__dur {
       right: 0.3rem;
@@ -2270,17 +2272,6 @@
   .feed-end { padding-top: 1.5rem; }
   .feed-end .btn { height: 46px; padding: 0 1.3rem; font-size: 13.5px; }
 }
-.home-page .movie-card {
-  display: grid;
-  min-width: 0;
-  grid-template-columns: minmax(112px, 38%) minmax(0, 1fr);
-  align-items: start;
-  gap: 0.75rem;
-}
-.home-page .movie-card .poster { width: 100%; aspect-ratio: 16 / 9; border-radius: 14px; }
-.home-page .movie-card .card__body { min-width: 0; margin: 0; padding: 0.1rem 0; }
-.home-page .movie-card .poster__play { display: none; }
-
 .home-page .video-card { min-width: 0; }
 .home-page .video-card .poster {
   position: relative;
@@ -2656,34 +2647,12 @@
 .poster--vertical,
 .home-page .video-card .poster,
 .home-page .grid-shorts .video-card .poster,
-.home-page .movie-card .poster,
 .masonry-card .poster,
 .watch-page .watch__related .masonry-card .poster {
   border-radius: var(--card-radius);
 }
 .media-card { transition: transform 140ms ease; }
 .media-card:active { transform: scale(0.98); }
-
-/* Latest section and Movies page: two horizontal-ratio cards per row on
-   phones instead of one wide card with empty space beside the thumbnail. */
-@media (max-width: 759px) {
-  .home-page .grid-latest {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 0.75rem;
-  }
-  .home-page .grid-latest .movie-card {
-    display: block;
-    min-width: 0;
-  }
-  .home-page .grid-latest .movie-card .poster {
-    width: 100%;
-    aspect-ratio: 16 / 9;
-  }
-  .home-page .grid-latest .movie-card .card__body {
-    margin-top: 0.4rem;
-    padding: 0;
-  }
-}
 
 /* ================================================================
    LOADING SHELL — static skeletons and a friendly retry
