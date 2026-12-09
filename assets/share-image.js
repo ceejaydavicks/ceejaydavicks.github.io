@@ -20,7 +20,7 @@
   var WIDTH = 1200;
   var HEIGHT = 630;
   var MAX_BYTES = 300 * 1024;
-  var LOGO_SRC = "/assets/apple-touch-icon.png";
+  var LOGO_SRC = "/assets/logo-icon-v2.png";
   var PLACEHOLDER = "/assets/embed-placeholder.webp";
   var FONT = '600 28px Inter, system-ui, -apple-system, "Segoe UI", sans-serif';
 
@@ -184,8 +184,13 @@
       ctx.save();
       ctx.shadowColor = "rgba(0, 0, 0, 0.6)";
       ctx.shadowBlur = 14;
+      /* Contain, never stretch: the mark is a tall portrait, so it is scaled
+         to a 64px box at its own aspect ratio and anchored bottom-right. */
       var size = 64;
-      ctx.drawImage(logo, WIDTH - 36 - size, HEIGHT - 36 - size, size, size);
+      var scale = Math.min(size / logo.naturalWidth, size / logo.naturalHeight);
+      var w = logo.naturalWidth * scale;
+      var h = logo.naturalHeight * scale;
+      ctx.drawImage(logo, WIDTH - 36 - w, HEIGHT - 36 - h, w, h);
       ctx.restore();
     }
   }

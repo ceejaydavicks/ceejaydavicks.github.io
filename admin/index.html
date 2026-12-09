@@ -8,8 +8,14 @@
   <meta name="referrer" content="no-referrer">
   <title>Admin · BootyMansion</title>
 
-  <link rel="icon" type="image/png" sizes="32x32" href="../assets/favicon-32.png">
-  <link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+  <link rel="icon" type="image/png" sizes="16x16" href="../assets/favicon-v2-16.png">
+  <link rel="icon" type="image/png" sizes="32x32" href="../assets/favicon-v2-32.png">
+  <link rel="apple-touch-icon" href="../assets/apple-touch-icon-v2.png">
+
+  <!-- The wordmark uses the same Montserrat/Inter as the public pages. -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Montserrat:wght@600&display=swap" rel="stylesheet">
 
   <script src="/assets/video-rules.js"></script>
   <!-- Draws the 1200x630 link-preview JPG in a canvas before it is stored. -->
@@ -134,6 +140,17 @@
       font-weight: 700;
       letter-spacing: 0.2em;
       text-transform: uppercase;
+    }
+
+    /* Login mark: the wide lockup on its own #050507 panel, so it reads the
+       same on the dark card and on the light theme's white one. */
+    .login-logo {
+      display: block;
+      width: min(200px, 62%);
+      aspect-ratio: 1200 / 630;
+      margin: 0 0 1rem;
+      border-radius: 14px;
+      background: #050507 url("../assets/og-logo-v2.png") center / contain no-repeat;
     }
 
     /* ---------- controls ---------- */
@@ -546,6 +563,7 @@
   <!-- LOGIN -->
   <div class="login-wrap" id="login-view" hidden>
     <form class="login-card" id="login-form" autocomplete="on">
+      <span class="login-logo" role="img" aria-label="BootyMansion"></span>
       <span class="wordmark">BootyMansion · Admin</span>
       <h1>Sign in</h1>
       <p>This page manages the site's video library. It is not linked anywhere.</p>

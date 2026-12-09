@@ -285,39 +285,105 @@
     color: var(--text);
   }
 
-  /* Transparent PNG lockup: no plate, width follows the 707:108 ratio.
-     The light variant swaps in via the same element (no second <img>). */
+  /* Brand = the transparent icon mark + the wordmark as REAL TEXT, so the
+     name stays sharp at every size and in both themes. Two knobs, deliberately
+     separate: --brand-mark-h is the icon's height (the same band the old
+     lockup image used) and --brand-size is the lettering. The two words wrap
+     onto a second line instead of ever being clipped, so "BOOTY" and
+     "MANSION" both stay whole on the narrowest bar. */
   .brand-logo {
-    --logo-h: 36px;
-    display: block;
-    flex: 0 0 auto;
-    height: var(--logo-h);
-    width: calc(var(--logo-h) * 707 / 108);
+    --brand-mark-h: 44px;
+    --brand-size: 22px;
+    display: flex;
+    min-width: 0;
+    flex: 0 1 auto;
+    align-items: center;
+    gap: 0.4em;
+    font-size: var(--brand-size);
     max-width: 100%;
-    background-image: url("/assets/logo-lockup@3x.png");
-    background-repeat: no-repeat;
-    background-position: left center;
-    background-size: contain;
+    color: var(--text);
+    text-decoration: none;
   }
 
-  [data-theme="light"] .brand-logo {
-    background-image: url("/assets/logo-lockup-light@3x.png");
+  .brand-logo__mark {
+    display: block;
+    flex: 0 1 auto;
+    width: auto;
+    height: var(--brand-mark-h);
+    max-width: 100%;
+    object-fit: contain;
   }
 
-  @media (max-width: 768px) {
-    .brand-logo { --logo-h: 30px; }
+  /* The wrapper never shrinks: the words inside it decide how wide the name
+     is. Shrinking the wrapper is what used to eat the last letters. */
+  .brand-logo__name {
+    display: flex;
+    flex: 0 0 auto;
+    flex-wrap: wrap;
+    align-items: center;
+    font-family: var(--font-display);
+    font-size: 1em;
+    font-weight: 600;
+    line-height: 1.15;
+    letter-spacing: 0.28em;
   }
 
-  @media (max-width: 420px) {
-    .brand-logo { --logo-h: 26px; }
+  .brand-logo__name-a,
+  .brand-logo__name-b {
+    flex: 0 0 auto;
+    white-space: nowrap;
   }
 
-  @media (max-width: 360px) {
-    .brand-logo { --logo-h: 22px; }
+
+  .brand-logo__name-a { color: #B07CFF; }
+  .brand-logo__name-b { color: var(--text); }
+
+  /* The bar's width budget, measured in the browser: after the menu button,
+     the search + theme controls and the two chat tiles, what is left for the
+     brand is 84px at 360px and grows from there. These tiers are sized to
+     that budget so the wordmark is never cut off — the icon and the name
+     always fit, and the row never wraps or scrolls sideways. */
+  @media (max-width: 899px) {
+    .brand-logo { --brand-mark-h: 40px; --brand-size: 18px; }
   }
 
-  @media (max-width: 340px) {
-    .brand-logo { --logo-h: 20px; }
+  @media (max-width: 767px) {
+    .brand-logo { --brand-mark-h: 36px; --brand-size: 15px; }
+  }
+
+  @media (max-width: 599px) {
+    .brand-logo { --brand-mark-h: 34px; --brand-size: 13px; }
+  }
+
+  @media (max-width: 499px) {
+    .brand-logo { --brand-mark-h: 30px; --brand-size: 11px; }
+  }
+
+  @media (max-width: 459px) {
+    .brand-logo { --brand-mark-h: 28px; --brand-size: 9.5px; }
+  }
+
+  /* Phones: side by side no longer fits once the menu, search, theme and both
+     chat tiles are on the row, so the lockup stacks — icon above, the whole
+     name underneath — inside the same bar height. Nothing is clipped. */
+  @media (max-width: 419px) {
+    .site-header .brand-logo {
+      --brand-mark-h: 26px;
+      --brand-size: 9.5px;
+      flex-direction: column;
+      gap: 0.1em;
+      align-items: center;
+    }
+    .site-header .brand-logo__name {
+      flex-direction: column;
+      align-items: center;
+      line-height: 1.25;
+      letter-spacing: 0.12em;
+    }
+  }
+
+  @media (max-width: 339px) {
+    .brand-logo { --brand-mark-h: 24px; --brand-size: 8px; }
     .nav-actions { gap: 0.1rem; }
     .nav-shell { gap: 0.35rem; }
   }
@@ -2225,7 +2291,6 @@
 .site-header .nav-actions { align-items: center; }
 
 .site-header .menu-toggle { display: grid !important; flex: 0 0 auto; width: 36px; height: 36px; }
-.home-page .site-header .brand-logo { --logo-h: 28px; }
 .home-page .site-header .search--desktop { display: none; }
 .home-page .site-header .search-toggle { display: grid; width: 36px; height: 36px; }
 .home-page .site-header .theme-toggle { flex: 0 0 auto; width: 36px; height: 36px; padding: 0; border-radius: 50%; }
@@ -2412,7 +2477,12 @@
 
 .home-page .site-footer { margin-top: 2.5rem; }
 .home-page .site-footer .footer-inner { display: flex; min-height: 72px; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.75rem 1.25rem; padding: 0.9rem 0 calc(1rem + env(safe-area-inset-bottom, 0px)); }
-.home-page .site-footer .brand-logo { --logo-h: 22px; }
+/* The footer has its own rhythm; its brand keeps the exact height band the
+   old lockup image had there, so the footer rows never move. */
+.home-page .site-footer .brand-logo {
+  --brand-mark-h: clamp(22px, 6.11vw, 26px);
+  --brand-size: clamp(11px, 3.05vw, 13px);
+}
 .home-page .site-footer .footer-legal { display: flex; flex-wrap: wrap; gap: 0.85rem; color: var(--quiet); font-size: 11.5px; }
 .home-page .site-footer .footer-badge { padding: 0.25rem 0.5rem; font-size: 10px; }
 .home-page .site-footer .footer-telegram { min-height: 32px; padding: 0.35rem 0.65rem; font-size: 11.5px; }
@@ -2861,11 +2931,9 @@
      "Live chat" stay whole; only the gaps and the lockup give space away. */
   .chip-link { min-width: 40px; }
   .chip-link__label { min-width: 0; font-size: 9.5px; }
-  .home-page .site-header .brand-logo { --logo-h: 22px; }
 }
 @media (max-width: 359px) {
   .nav-actions { gap: 0.15rem; }
-  .home-page .site-header .brand-logo { --logo-h: 18px; }
   /* Very narrow phones (320-359px): the lockup gives up the last of its width
      so the two chat tiles stay whole on the row. */
   .home-page .site-header .nav-shell > .brand { min-width: 60px; }
@@ -2878,6 +2946,10 @@
    second line at 360px. */
 .site-header .nav-shell > .brand { flex: 0 1 auto; min-width: 84px; overflow: hidden; }
 .site-header .brand-logo { max-width: 100%; }
+/* A 360px bar cannot hold a menu button, search, theme, two chat tiles and a
+   full wordmark: once the row is that tight the name gives way (the icon and
+   the link home never do). The mark keeps its height, so the bar is unchanged. */
+
 .site-header .nav-actions { flex-wrap: nowrap; }
 
 @media (max-width: 419px) {

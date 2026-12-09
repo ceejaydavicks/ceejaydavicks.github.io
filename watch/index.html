@@ -20,9 +20,10 @@
   <meta property="og:image" id="og-image" content="">
   <link rel="canonical" id="canonical" href="">
 
-  <link rel="icon" type="image/png" sizes="32x32" href="/assets/favicon-32.png">
-  <link rel="icon" type="image/png" sizes="192x192" href="/assets/favicon-192.png">
-  <link rel="apple-touch-icon" href="/assets/apple-touch-icon.png">
+  <link rel="icon" type="image/png" sizes="16x16" href="/assets/favicon-v2-16.png">
+  <link rel="icon" type="image/png" sizes="32x32" href="/assets/favicon-v2-32.png">
+  <link rel="icon" type="image/png" sizes="192x192" href="/assets/favicon-v2-192.png">
+  <link rel="apple-touch-icon" href="/assets/apple-touch-icon-v2.png">
 
   <!-- THEME BOOTSTRAP: runs before the stylesheet so the right theme paints
        first. Saved choice wins; otherwise the device setting decides. -->
@@ -45,7 +46,7 @@
       var preload = document.createElement("link");
       preload.setAttribute("rel", "preload");
       preload.setAttribute("as", "image");
-      preload.href = theme === "light" ? "/assets/logo-lockup-light@3x.png" : "/assets/logo-lockup@3x.png";
+      preload.href = "/assets/logo-icon-v2.png";
       preload.setAttribute("fetchpriority", "high");
       document.head.appendChild(preload);
     })();
@@ -134,7 +135,10 @@
     <div class="shell footer-inner">
       <div class="footer-top">
         <a class="brand" href="/" aria-label="BootyMansion home">
-          <span class="brand-logo" role="img" aria-label="BootyMansion"></span>
+          <span class="brand-logo">
+        <img class="brand-logo__mark" src="/assets/logo-icon-v2.png" alt="" width="137" height="242" decoding="async">
+        <span class="brand-logo__name" aria-hidden="true"><span class="brand-logo__name-a">BOOTY</span><span class="brand-logo__name-b">MANSION</span></span>
+      </span>
         </a>
 
         <nav class="footer-links" aria-label="Footer navigation">

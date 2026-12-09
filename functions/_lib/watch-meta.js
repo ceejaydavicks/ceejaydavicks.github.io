@@ -13,7 +13,7 @@
 
 import { DEFAULT_BOT_FEED_URL, botFeedUrl } from "./catalogue.js";
 
-export const WATCH_LOGO_IMAGE = "/assets/apple-touch-icon.png";
+export const WATCH_LOGO_IMAGE = "/assets/og-logo-v2.png";
 export const SHARE_IMAGE_WIDTH = 1200;
 export const SHARE_IMAGE_HEIGHT = 630;
 

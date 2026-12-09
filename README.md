@@ -315,19 +315,33 @@ upload is classified the moment it lands.
 
 ## Brand assets
 
-- `assets/logo-lockup@3x.png` — mark + wordmark, transparent, used in the nav,
-  footer and preloader (36px tall on desktop, 30px on mobile, width automatic).
-- `assets/favicon-32.png` / `favicon-64.png` / `favicon-192.png` — tab icon.
-- `assets/apple-touch-icon.png` — iOS home-screen icon.
+The brand is two files plus one piece of real text, so it stays sharp at every
+size and in both themes:
 
-Every file keeps its transparent background; the page draws no plate behind it.
-To rebrand, replace these files (keep the names) or point the `img` tags in
-`index.html` at new ones.
+- `assets/logo-icon-v2.png` / `.webp` — the figure, transparent, cropped tight.
+  The header mark, the drawer mark and the link-preview corner stamp.
+- `assets/logo-v2.png` / `.webp` — the wide lockup (figure + wordmark), used by
+  the preloader only.
+- `assets/og-logo-v2.png` — the wide lockup centred on a 1200×630 `#050507`
+  card: the age-gate panel, the admin login panel and the link-preview fallback.
+- `assets/favicon-v2-16/32/192/512.png` and `assets/apple-touch-icon-v2.png` —
+  the icon on a `#050507` square with ~12% padding.
+- The wordmark itself is text, not an image: `.brand-logo__name-a` is "BOOTY" in
+  `#B07CFF` and `.brand-logo__name-b` is "MANSION" in the theme's text colour,
+  Montserrat 600 at ~0.28em tracking. The bar height is unchanged: on phones the
+  lockup stacks (icon above, name below) and from 420px up they sit side by side.
 
-The nav, footer and preloader logos are CSS background sprites on `.brand-logo`
-/ `.preloader__logo`, so a theme swap costs no extra markup: `logo-lockup@3x.png`
-is the white-lettering lockup for dark mode and `logo-lockup-light@3x.png` is
-the near-black-lettering lockup used when `[data-theme="light"]` is set.
+`brand-source/` keeps the two original uploads, untouched, plus
+`prepare-logo.py`, the script that cut them: an edge flood-fill makes only the
+outer black transparent (the black sunglasses, swimsuit and banner stay black),
+the one-pixel anti-aliased seam is re-expressed as artwork colour + coverage so
+there is no dark fringe on a light background, and the result is cropped with 4%
+padding. Nothing is redrawn, recoloured or sharpened.
+
+The pre-`v2` files (`logo-lockup@3x.png`, `logo-lockup-light@3x.png`,
+`favicon-32.png`, `favicon-64.png`, `favicon-192.png`, `apple-touch-icon.png`)
+are still in `assets/` but nothing references them any more; the `-v2` names are
+what bust the browser cache.
 
 ## Theme (dark / light)
 

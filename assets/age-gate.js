@@ -75,8 +75,8 @@
     "background:linear-gradient(160deg,rgba(21,21,27,.98),rgba(11,11,15,.98));",
     "box-shadow:0 30px 80px rgba(5,2,12,.62)}",
 
-    ".age-gate__logo{display:block;width:min(240px,72%);aspect-ratio:707/108;margin:0 auto 1.3rem;",
-    "background:url(\"./assets/logo-lockup@3x.png\") center/contain no-repeat}",
+    ".age-gate__logo{display:block;width:min(300px,86%);aspect-ratio:1200/630;margin:0 auto 1.3rem;",
+    "border-radius:16px;background:#050507 url(\"./assets/og-logo-v2.png\") center/contain no-repeat}",
 
     ".age-gate__badge{display:inline-block;padding:.22rem .7rem;border:1px solid rgba(244,63,94,.4);",
     "border-radius:999px;color:#FB7185;font-size:10.5px;font-weight:600;letter-spacing:.18em;text-transform:uppercase}",
