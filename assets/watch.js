@@ -148,6 +148,11 @@ function rowToVideo(row) {
     directUrl,
     embed: /^https?:\/\//i.test(embedUrl) ? embedUrl : null,
     embedUrl,
+    /* A row saved from a pasted Telegram widget code. Only the post reference
+       ("channel/123") is stored — the widget itself is built in the player
+       from a fixed script address, never from anything the admin pasted. */
+    embedType: clean(row.embed_type) === "telegram" ? "telegram" : "",
+    embedPost: clean(row.embed_post),
     orientation: row.orientation === "vertical" ? "vertical" : "horizontal",
     /* No upload date is sent to the browser: the public API sorts the list
        newest-first on the server and never returns created_at. */
@@ -235,7 +240,9 @@ function mergeDetail(video, row) {
     url: direct || embed || video.url,
     directUrl: direct || video.directUrl,
     embedUrl: embed || video.embedUrl,
-    embed: /^https?:\/\//i.test(embed) ? embed : video.embed
+    embed: /^https?:\/\//i.test(embed) ? embed : video.embed,
+    embedType: clean(row.embed_type) === "telegram" ? "telegram" : video.embedType,
+    embedPost: clean(row.embed_post) || video.embedPost
   };
 }
 
@@ -318,6 +325,114 @@ function makeFallback(video) {
   return fallback;
 }
 
+/* ---- a Telegram post ------------------------------------------------------
+   A post is shown by Telegram's own widget. Nothing the admin pasted is used
+   here: the address is a constant of this file, the only variable is the post
+   reference that was validated on the server (`^[A-Za-z0-9_]{4,32}/\d+$`).
+   The container reserves the space the widget needs, so the page never jumps,
+   and if the widget has not appeared after eight seconds the visitor gets a
+   link to the post instead. There is no autoplay — Telegram's widget decides
+   what it shows and starts nothing by itself. */
+
+const TELEGRAM_WIDGET_SRC = "https://telegram.org/js/telegram-widget.js?24";
+const TELEGRAM_POST_RE = /^[A-Za-z0-9_]{4,32}\/\d+$/;
+const TELEGRAM_READY_MS = 8000;
+
+function telegramPostUrl(post) {
+  return `https://t.me/${post}`;
+}
+
+function telegramUnavailable(holder, post) {
+  if (!holder || holder.dataset.failed === "1") return;
+  holder.dataset.failed = "1";
+  holder.replaceChildren();
+
+  const panel = document.createElement("div");
+  panel.className = "player-empty player-empty--telegram";
+
+  const line = document.createElement("strong");
+  line.textContent = "This video can't be shown here.";
+  panel.append(line);
+
+  if (post) {
+    const link = document.createElement("a");
+    link.href = telegramPostUrl(post);
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    link.textContent = "Open in Telegram";
+    panel.append(link);
+  }
+
+  holder.append(panel);
+  holder.classList.remove("is-loading");
+  holder.classList.add("is-failed");
+}
+
+function renderTelegramPost(frame, post, backdrop) {
+  const holder = document.createElement("div");
+  holder.className = "watch__telegram is-loading";
+  /* The height is reserved here, before anything loads, so the list under the
+     player never moves when the widget arrives. */
+  holder.style.setProperty("--telegram-height", "420px");
+
+  /* The skeleton is a placeholder only: the widget script replaces it. */
+  const skeleton = document.createElement("div");
+  skeleton.className = "watch__telegram-skeleton";
+  skeleton.setAttribute("aria-hidden", "true");
+  holder.append(skeleton);
+
+  frame.append(...(backdrop ? [backdrop] : []), holder);
+
+  /* The 16:9 frame is replaced by the reserved, taller box of a post. The
+     class is the only thing the stylesheet needs to know. */
+  frame.classList.add("is-telegram");
+
+  /* The post reference is set as an attribute of a script built here. It can
+     only ever be `<name>/<digits>`: anything else would not be rendered. */
+  const script = document.createElement("script");
+  script.src = TELEGRAM_WIDGET_SRC;
+  script.async = true;
+  script.setAttribute("data-telegram-post", post);
+  script.setAttribute("data-width", "100%");
+  script.addEventListener("error", () => telegramUnavailable(holder, post), { once: true });
+  holder.append(script);
+
+  /* The widget swaps the skeleton for an <iframe>. Watching the holder's own
+     height lets the reserved space grow to whatever the post needs, without
+     ever shrinking below the reserved 420px (no jump either way). */
+  let settled = false;
+  const settle = (ok) => {
+    if (settled) return;
+    settled = true;
+    clearTimeout(timer);
+    if (!ok) {
+      telegramUnavailable(holder, post);
+      return;
+    }
+    holder.classList.remove("is-loading");
+  };
+
+  const timer = setTimeout(() => {
+    if (holder.querySelector("iframe")) settle(true);
+    else settle(false);
+  }, TELEGRAM_READY_MS);
+
+  if (typeof ResizeObserver === "function") {
+    const observer = new ResizeObserver((entries) => {
+      const box = entries[entries.length - 1];
+      if (!box) return;
+      const height = Math.round(box.contentRect.height);
+      if (!height) return;
+      holder.style.setProperty("--telegram-height", `${Math.max(420, height)}px`);
+      /* A visible widget that has taken real space is the ready signal; the
+         skeleton alone is not. */
+      const widget = holder.querySelector("iframe, .tgme_widget_message, .telegram-post");
+      if (widget && height > 60) settle(true);
+    });
+    observer.observe(holder);
+  }
+}
+
 function renderPlayer(video) {
   const frame = $("#watch-player");
   if (!frame || !video) return;
@@ -329,6 +444,20 @@ function renderPlayer(video) {
 
   const backdrop = playerBackdrop(video);
   frame.replaceChildren();
+
+  /* A Telegram post comes first: its value is valid, then it is played by the
+     widget — never by the iframe branch below, which would add autoplay. */
+  if (video.embedType === "telegram" && TELEGRAM_POST_RE.test(String(video.embedPost || ""))) {
+    renderTelegramPost(frame, video.embedPost, backdrop);
+    return;
+  }
+
+  if (video.embedType === "telegram") {
+    /* A stored reference that no longer validates: never guess, never build a
+       script from it, just explain it. */
+    frame.append(...(backdrop ? [backdrop] : []), makeFallback(video));
+    return;
+  }
 
   if (video.embedUrl) {
     const iframe = document.createElement("iframe");

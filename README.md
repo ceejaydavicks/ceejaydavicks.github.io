@@ -191,7 +191,10 @@ the views, the length and three buttons: **Share**, **Save** and **Telegram**
 (blue and white). The player autoplays; when the browser blocks that, a play
 button is there instead. A wide video fills the width, a vertical one keeps
 its own shape in the middle while the blurred thumbnail fills the sides — no
-black bars — and an embed link plays in an iframe.
+black bars — an embed link plays in an iframe, and a Telegram post saved from
+its embed code plays in Telegram's own widget (the script address is fixed in
+the site, never taken from the paste; if the widget does not appear within
+eight seconds a button opens the post on Telegram instead).
 
 **More like this** lists the rest of the library, ranked by
 
@@ -480,6 +483,7 @@ dark overlay on a first visit: the logo, the required adult-content notice, an
 | `admin/index.html` | The `/admin` control panel (dark, mobile-first, `noindex`, unlinked). |
 | `functions/_lib/auth.js` | Password check, signed session cookie (`HttpOnly`, `Secure`, `SameSite`, 12 h), D1 login throttle (5 failures → 15 min block). |
 | `functions/_lib/db.js` | D1 access; creates the tables and default settings on first use. |
+| `functions/_lib/embed-code.js` | The one place a pasted embed code is understood: it returns only a Telegram post reference (`channel/123`, validated) or an `https` iframe address — never any markup. Everything else is refused. |
 | `functions/_lib/catalogue.js` | The one catalogue: copies the Telegram bot's own list into `videos` (at most once a minute, never overwriting a row the panel changed), and finds the picture of an embed link (YouTube, Vimeo, or the dark placeholder with the logo). |
 | `functions/_lib/validate.js` | Input sanitising — strips `<`, `>` and control characters, requires `http(s)` URLs. |
 | `functions/_lib/telegram.js` | The bot. Videos arrive four ways: a **channel post** in `TELEGRAM_CHANNEL` (any size, published as a `t.me/<channel>/<id>?embed=1` player), a **DM**, which is `copyMessage`d into that channel first, a **page link** (scraped automatically — see `scrape.js`, linked rather than stored unless `SCRAPE_MIRROR=on`), or a **link posted in the channel**, scraped silently. Without a channel it falls back to downloading ≤ 20 MB into R2. Also `/scrape`, `/list`, `/delete` (removes the channel post too), `/feature`, `/id`. Accepts the template's `BOT_TOKEN` / `WEBHOOK_SECRET` / `ALLOWED_USER_IDS` names as fallbacks for the `TELEGRAM_*` ones. |

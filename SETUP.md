@@ -191,15 +191,35 @@ uploads the panel reads the file's metadata and fills in the **duration** and
 send a JPG/PNG/WebP/GIF (max 5 MB) to R2, **or** paste an image link. Put the
 playable file in **Video URL**. Tap **Save**.
 
-Use **either** a video URL **or** an embed link — not both.
+Use **either** a video URL, **or** an embed link, **or** an embed code — one of
+the three, never two.
+
+**Embed code.** The third box takes the snippet the host gives you. Only two
+kinds are accepted, and the pasted HTML itself is never stored or published:
+
+- a **Telegram post widget** —
+  `<script async src="https://telegram.org/js/telegram-widget.js?24" data-telegram-post="channel/123" data-width="100%"></script>`.
+  Only the post reference (`channel/123`) is saved; the watch page rebuilds the
+  widget from it. A plain `t.me/channel/123` link pasted in **Embed link** is
+  the same thing.
+- an **`<iframe>`** snippet — only its `https` address is saved, as an embed
+  link. Every other attribute is ignored.
+
+The box shows **Detected: Telegram post: channel/123** (or the iframe address)
+as you paste. Anything else — inline script code, a `javascript:` or `data:`
+address, a widget script from another host, a malformed post value — is
+refused with **“This embed code isn't supported. Paste a Telegram post widget
+code or an iframe code.”** and the row is not saved. A Telegram post has no
+provider thumbnail and no readable length, so give it a picture and a
+duration, exactly as for an embed link.
 
 **Why 95 MB?** Cloudflare rejects any request body over 100 MB (Free and Pro
 plans), so 95 MB keeps a safe margin. For anything bigger, use the Telegram
 channel (Part 7b): the file goes to Telegram's servers, never through your
 Worker, and the site plays it with Telegram's own player.
 
-- A row with no video URL *and* no embed link is a **Draft**: it stays in the
-  admin list but never appears on the public site.
+- A row with no video URL, no embed link *and* no Telegram embed code is a
+  **Draft**: it stays in the admin list but never appears on the public site.
 
 ### Settings tab
 

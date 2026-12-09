@@ -12,6 +12,11 @@ const SCHEMA = [
     thumbnail_url TEXT NOT NULL DEFAULT '',
     video_url TEXT NOT NULL DEFAULT '',
     embed_url TEXT NOT NULL DEFAULT '',
+    /* A pasted embed code is never stored. A Telegram post widget is kept as
+       its type plus the post reference ("channel/123"); the watch page builds
+       the widget itself from those two values. Empty for every other row. */
+    embed_type TEXT NOT NULL DEFAULT '',
+    embed_post TEXT NOT NULL DEFAULT '',
     duration TEXT NOT NULL DEFAULT '',
     duration_seconds INTEGER NOT NULL DEFAULT 0,
     "views" TEXT NOT NULL DEFAULT '',
@@ -118,7 +123,12 @@ const LATE_COLUMNS = [
      "embed" (the provider's thumbnail). A manual thumbnail always wins. */
   ["thumb_source", "ALTER TABLE videos ADD COLUMN thumb_source TEXT NOT NULL DEFAULT ''"],
   /* Stable R2 URL of the generated 1200x630 share image for link previews. */
-  ["share_image_url", "ALTER TABLE videos ADD COLUMN share_image_url TEXT NOT NULL DEFAULT ''"]
+  ["share_image_url", "ALTER TABLE videos ADD COLUMN share_image_url TEXT NOT NULL DEFAULT ''"],
+  /* How a pasted embed code is played: '' (an ordinary embed link), "telegram"
+     (the post widget) or "iframe". */
+  ["embed_type", "ALTER TABLE videos ADD COLUMN embed_type TEXT NOT NULL DEFAULT ''"],
+  /* The Telegram post reference the widget is built from: "channel/123". */
+  ["embed_post", "ALTER TABLE videos ADD COLUMN embed_post TEXT NOT NULL DEFAULT ''"]
 ];
 
 /* One Telegram message may only ever produce one row: webhook updates are
@@ -183,6 +193,8 @@ export const VIDEO_COLUMNS = [
   "thumbnail_url",
   "video_url",
   "embed_url",
+  "embed_type",
+  "embed_post",
   "duration",
   "duration_seconds",
   "views",
@@ -211,7 +223,7 @@ export async function listVideos(env) {
 export async function listPublishedVideos(env) {
   const { results } = await env.DB.prepare(
     `SELECT ${VIDEO_COLUMNS} FROM videos
-     WHERE video_url <> '' OR embed_url <> ''
+     WHERE video_url <> '' OR embed_url <> '' OR embed_post <> ''
      ORDER BY featured DESC, pinned DESC, created_at DESC, id DESC`
   ).all();
   return results || [];
@@ -235,10 +247,14 @@ export const CARD_COLUMNS = [
      the on-screen <video> first-frame fallback. Embeds get an empty string.
      Keep each CASE in ONE array entry: the list is joined with ", ". */
   "CASE WHEN (thumbnail_url = '' OR thumbnail_url = '/assets/embed-placeholder.webp') " +
-    "AND video_url <> '' AND embed_url = '' " +
+    "AND video_url <> '' AND embed_url = '' AND embed_post = '' " +
     "THEN video_url ELSE '' END AS frame_url",
   "duration",
   "duration_seconds",
+  /* Only the widget reference: the watch page needs it to know that this row
+     plays as a Telegram post. It is never the pasted markup. */
+  "embed_type",
+  "embed_post",
   '"views"',
   "tag",
   "tags",
@@ -249,7 +265,9 @@ export const CARD_COLUMNS = [
   "pinned"
 ].join(", ");
 
-const PUBLISHED = "WHERE video_url <> '' OR embed_url <> ''";
+/* A Telegram post is published by its widget value, not by a URL: without
+   embed_post <> '' such a row would look like a draft and never show up. */
+const PUBLISHED = "WHERE video_url <> '' OR embed_url <> '' OR embed_post <> ''";
 /* Public rows are sorted here, on the server, strictly newest first. The
    date is used only for the ORDER BY and is never selected for the browser.
    created_at is stored as 'YYYY-MM-DD HH:MM:SS', so a plain DESC sort is
@@ -299,10 +317,11 @@ async function clearOtherFeatured(env, id) {
 export async function insertVideo(env, values) {
   const result = await env.DB.prepare(
     `INSERT INTO videos
-       (title, creator, thumbnail_url, video_url, embed_url, duration, duration_seconds,
+       (title, creator, thumbnail_url, video_url, embed_url, embed_type, embed_post,
+        duration, duration_seconds,
         "views", tag, tags, caption, orientation, featured, pinned, source, source_id,
         thumb_source, tg_chat, tg_message_id, source_url, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   )
     .bind(
       values.title,
@@ -310,6 +329,8 @@ export async function insertVideo(env, values) {
       values.thumbnail_url,
       values.video_url,
       values.embed_url,
+      values.embed_type || "",
+      values.embed_post || "",
       values.duration,
       values.duration_seconds || 0,
       values.views,
@@ -344,6 +365,7 @@ export async function updateVideo(env, id, values) {
   await env.DB.prepare(
     `UPDATE videos SET
        title = ?, creator = ?, thumbnail_url = ?, video_url = ?, embed_url = ?,
+       embed_type = ?, embed_post = ?,
        duration = ?, duration_seconds = ?, "views" = ?, tag = ?, tags = ?, caption = ?,
        orientation = ?, featured = ?, pinned = ?, thumb_source = ?
      WHERE id = ?`
@@ -354,6 +376,8 @@ export async function updateVideo(env, id, values) {
       values.thumbnail_url,
       values.video_url,
       values.embed_url,
+      values.embed_type || "",
+      values.embed_post || "",
       values.duration,
       values.duration_seconds || 0,
       values.views,

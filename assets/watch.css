@@ -26,6 +26,80 @@
   margin-inline: auto;
 }
 
+/* ---- a Telegram post ----------------------------------------------------
+   The widget is a script and an <iframe> the visitor never sees the markup of.
+   The holder reserves the height the post needs BEFORE anything loads, so the
+   page can never jump: the space is already there when the widget arrives, and
+   the observer in watch.js only ever lets it grow. It is not the 16:9 frame — a
+   Telegram post is taller than it is wide.
+
+   The frame carries this class only for a Telegram post (watch.js adds it), so
+   the 16:9 shape and its max-height — including the mobile/desktop rules below
+   — are replaced here and nowhere else. */
+.watch__player.is-telegram {
+  aspect-ratio: auto;
+  max-height: none;
+  min-height: 420px;
+  overflow: hidden;
+  border-radius: 20px;
+  background: var(--player-bg);
+  box-shadow: var(--frame-shadow);
+}
+
+.watch__telegram {
+  position: relative;
+  z-index: 2;
+  width: 100%;
+  /* Grows with the widget, never below the reserved space. */
+  min-height: max(420px, var(--telegram-height, 420px));
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: clamp(0.5rem, 2vw, 1rem);
+  overflow: hidden;
+}
+
+/* The widget sets its own height on this iframe; only the frame's absolute
+   positioning is undone, so it can size the reserved box itself. */
+.watch__telegram > iframe {
+  position: static;
+  inset: auto;
+  width: 100%;
+  height: auto;
+  border: 0;
+  background: transparent;
+}
+
+/* The skeleton: the same reserved box, so nothing under it is moved when the
+   widget replaces it. */
+.watch__telegram-skeleton {
+  position: absolute;
+  inset: 0;
+  border-radius: 16px;
+  /* A quiet sheen only: the box is there to hold the space, not to be looked
+     at. Very low alpha so both themes read it as "loading", never as content. */
+  background:
+    linear-gradient(100deg, rgba(255, 255, 255, 0) 30%, rgba(255, 255, 255, 0.07) 50%, rgba(255, 255, 255, 0) 70%)
+      0 0 / 200% 100%,
+    rgba(255, 255, 255, 0.04);
+  animation: watch-telegram-sheen 2.2s ease-in-out infinite;
+}
+
+.watch__telegram:not(.is-loading) .watch__telegram-skeleton { display: none; }
+
+@keyframes watch-telegram-sheen {
+  from { background-position: 120% 0, 0 0; }
+  to { background-position: -120% 0, 0 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .watch__telegram-skeleton { animation: none; }
+}
+
+/* The widget could not load: the reserved space stays, the panel explains and
+   the post opens on Telegram. */
+.watch__telegram.is-failed { min-height: 420px; }
+
 /* The play button: it starts the video when autoplay is not allowed. */
 .watch__play {
   position: absolute;
@@ -174,9 +248,15 @@
 
   .watch__player { max-height: 62vh; }
 
+  /* A Telegram post keeps its reserved height on a phone too: the widget is
+     what it is, and a 62vh box would clip it. */
+  .watch__player.is-telegram { max-height: none; min-height: 420px; }
+
   .watch__actions .btn { flex: 1 1 auto; }
 }
 
 @media (min-width: 768px) {
   .watch__player { max-height: min(72vh, 720px); }
+
+  .watch__player.is-telegram { max-height: none; }
 }

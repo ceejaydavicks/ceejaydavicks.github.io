@@ -90,9 +90,12 @@ export async function onRequestPut({ request, env, params }) {
   }
 
   /* An embed with an official provider thumbnail uses it; unknown hosts stay
-     empty so the row is correctly reported as "Needs thumbnail". */
-  if (!parsed.values.thumbnail_url && parsed.values.embed_url) {
-    const official = await embedThumbnail(parsed.values.embed_url);
+     empty so the row is correctly reported as "Needs thumbnail". A Telegram
+     post has no provider thumbnail to read — it is never fetched for one. */
+  const frameEmbed =
+    parsed.values.embed_type === "telegram" ? "" : parsed.values.embed_url;
+  if (!parsed.values.thumbnail_url && frameEmbed) {
+    const official = await embedThumbnail(frameEmbed);
     if (official) {
       parsed.values.thumbnail_url = official;
       parsed.values.thumb_source = "embed";
@@ -190,7 +193,11 @@ export async function onRequestGet({ request, env, params }) {
     make: async () => {
       await ensureSchema(env);
       const video = await getVideo(env, id);
-      if (!video || (!video.video_url && !video.embed_url)) return fail("Video not found", 404);
+      /* A Telegram post row has neither a file nor an embed URL: its whole
+         source is the widget reference, so it must count as published. */
+      if (!video || (!video.video_url && !video.embed_url && !video.embed_post)) {
+        return fail("Video not found", 404);
+      }
 
       /* Public detail: playable URL and description, but never an upload date.
          The admin panel gets its dates from the authenticated ?all=1 list. */
