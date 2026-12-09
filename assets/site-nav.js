@@ -71,7 +71,10 @@
       <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"></path></svg>
     </button>
     <a class="brand" href="/" aria-label="BootyMansion home">
-      <span class="brand-logo" role="img" aria-label="BootyMansion"></span>
+      <span class="brand-logo">
+        <img class="brand-logo__mark" src="/assets/logo-icon-v2.png" alt="" width="137" height="242" decoding="async">
+        <span class="brand-logo__name" aria-hidden="true"><span class="brand-logo__name-a">BOOTY</span><span class="brand-logo__name-b">MANSION</span></span>
+      </span>
     </a>
     <div class="nav-actions">${extras}${chatTiles}</div>
   </div>${mobileSearch}
@@ -80,7 +83,7 @@
 <div class="drawer-overlay" id="drawer-overlay"></div>
 <aside class="nav-drawer" id="site-drawer" aria-label="Main menu" aria-hidden="true" inert>
   <div class="drawer-head">
-    <a class="brand drawer-mark" href="/" aria-label="BootyMansion home"><img src="/assets/apple-touch-icon.png" alt="" width="34" height="34"></a>
+    <a class="brand drawer-mark" href="/" aria-label="BootyMansion home"><img src="/assets/logo-icon-v2.png" alt="" width="34" height="34"></a>
     <button class="icon-btn drawer-close" type="button" aria-label="Close menu"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"></path></svg></button>
   </div>
   <nav class="drawer-links" aria-label="Main navigation">

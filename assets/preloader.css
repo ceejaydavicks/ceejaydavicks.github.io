@@ -58,14 +58,12 @@
 .preloader__logo {
   position: relative;
   display: block;
-  width: 86%;
-  aspect-ratio: 707 / 108;
-  background: url("/assets/logo-lockup@3x.png") center / contain no-repeat;
+  /* Only the box matches the new artwork (the old lockup was 707:108, the new
+     one is 384:252). Size, position, heartbeat and ring are unchanged. */
+  width: 78%;
+  aspect-ratio: 384 / 252;
+  background: url("/assets/logo-v2.png") center / contain no-repeat;
   animation: preloader-heartbeat 1.15s ease-in-out infinite;
-}
-
-[data-theme="light"] .preloader__logo {
-  background-image: url("/assets/logo-lockup-light@3x.png");
 }
 
 @keyframes preloader-spin { to { transform: rotate(360deg); } }
