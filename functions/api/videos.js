@@ -128,9 +128,15 @@ export async function onRequestPost({ request, env }) {
      official thumbnail stays empty: that is a real "needs thumbnail" row, so
      the admin can offer an upload and the public site can use its lightweight
      first-frame fallback. Writing the logo placeholder here would make the
-     row look like it already had a saved picture. */
-  if (!parsed.values.thumbnail_url && parsed.values.embed_url) {
-    const official = await embedThumbnail(parsed.values.embed_url);
+     row look like it already had a saved picture.
+
+     A pasted iframe code is the same thing as an embed link and is asked for
+     its thumbnail too. A Telegram post has none to fetch, so it stays a
+     "needs thumbnail" row until the admin uploads a picture. */
+  const frameEmbed =
+    parsed.values.embed_type === "telegram" ? "" : parsed.values.embed_url;
+  if (!parsed.values.thumbnail_url && frameEmbed) {
+    const official = await embedThumbnail(frameEmbed);
     if (official) {
       parsed.values.thumbnail_url = official;
       parsed.values.thumb_source = "embed";

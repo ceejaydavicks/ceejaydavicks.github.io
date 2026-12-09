@@ -415,6 +415,10 @@
 
     .hint { margin: 0.3rem 0 0; color: var(--quiet); font-size: 11.5px; }
     .hint.is-alert { color: #FB7185; font-weight: 600; }
+    /* The live "Detected:" line under the embed code box. */
+    .embed-detect:empty { display: none; }
+    .embed-detect.is-ok { color: #6ee7b7; font-weight: 600; }
+    .embed-detect strong { font-weight: 700; }
     .btn.is-urgent { border-color: #F43F5E; box-shadow: inset 0 0 0 1px #F43F5E; color: #FFFFFF; background: #E11D48; }
     .badge--need { border-color: #F43F5E; color: #FB7185; }
     .fix-progress { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
@@ -829,6 +833,16 @@
             <p class="hint">Shown in an iframe player. A Telegram post link (<code>t.me/channel/123</code>) is turned into an embed automatically. Use either a video URL or an embed link.</p>
           </div>
         </div>
+
+        <!-- The embed code stands on its own so it stays reachable when a row
+             that already plays as an embed is edited (the file fields above are
+             only part of adding a video). -->
+        <div class="field" id="embed-code-field">
+          <label for="f-embed-code">Embed code</label>
+          <textarea id="f-embed-code" spellcheck="false" placeholder="&lt;script async src=&quot;https://telegram.org/js/telegram-widget.js?24&quot; data-telegram-post=&quot;channel/123&quot; data-width=&quot;100%&quot;&gt;&lt;/script&gt;"></textarea>
+          <p class="hint">Paste an embed code, e.g. a Telegram post widget. Use either a video URL, an embed link or an embed code.</p>
+          <p class="hint embed-detect" id="embed-detect" aria-live="polite"></p>
+        </div>
       </div>
 
       <div class="dialog-foot">
@@ -1211,8 +1225,15 @@
 
         const badges = el("div", "badges");
         if (isShortVideo(video)) badges.append(el("span", "badge badge--on", "Short"));
-        if (!video.video_url && !video.embed_url) badges.append(el("span", "badge badge--draft", "Draft"));
-        if (!video.video_url && video.embed_url) badges.append(el("span", "badge", "Embed"));
+        /* A Telegram post has neither a file nor an embed URL: its source is
+           the stored widget reference, which is just as playable. */
+        const telegramPost = video.embed_type === "telegram" && video.embed_post;
+        if (!video.video_url && !video.embed_url && !telegramPost) {
+          badges.append(el("span", "badge badge--draft", "Draft"));
+        }
+        if (!video.video_url && (video.embed_url || telegramPost)) {
+          badges.append(el("span", "badge", telegramPost ? "Telegram embed" : "Embed"));
+        }
         if (video.source === "bot") badges.append(el("span", "badge", "Telegram bot"));
         if (needsThumbnail(video)) badges.append(el("span", "badge badge--need", "Needs thumbnail"));
         if (!needsShareImage(video)) badges.append(el("span", "badge", "Share image"));
@@ -1275,6 +1296,22 @@
     const editor = $("#editor");
     let uploadedVideoFile = null;
 
+    /* A pasted embed CODE belongs in the embed code box. When the admin has
+       pasted widget markup into the link field, it is moved there and the
+       link is emptied, so only one of the two ever carries it. */
+    function routeEmbedLinkInput() {
+      const box = $("#f-embed");
+      const code = $("#f-embed-code");
+      if (!box || !code) return;
+      const value = box.value.trim();
+      if (!/[<>]/.test(value)) return;
+      code.value = value;
+      box.value = "";
+      updateEmbedDetect();
+      const conflict = embedSourceConflict();
+      if (conflict) toast(conflict, true);
+    }
+
     function openEditor(video = null) {
       state.editingId = video ? video.id : null;
       state.thumbSource = video ? video.thumb_source || "" : "";
@@ -1288,14 +1325,27 @@
       $("#f-thumb").value = video ? video.thumbnail_url : "";
       $("#f-video").value = video ? video.video_url : "";
       $("#f-embed").value = video ? video.embed_url : "";
+      /* Only what the server kept is shown: a Telegram post comes back as its
+         own reference, never as the markup that was pasted. */
+      $("#f-embed-code").value =
+        video && video.embed_type === "telegram" && video.embed_post
+          ? `https://t.me/${video.embed_post}`
+          : "";
+      /* Shows what the SERVER stored ("Detected Telegram post: …"), never the
+         markup that was pasted, and nothing at all for an ordinary row. */
+      updateEmbedDetect();
       $("#f-duration").value = video ? video.duration || secondsToLabel(video.duration_seconds) : "";
       updateDurationHint();
       $("#f-views").value = video ? video.views : "";
       $("#f-orientation").value = video && video.orientation === "vertical" ? "vertical" : "horizontal";
       $("#editor-delete").hidden = !video;
 
-      /* The file is only edited when the video is added. */
+      /* The file is only edited when the video is added. The embed code stays
+         usable while editing a row that already plays as an embed, so it can
+         be replaced or cleared. */
+      const storedTelegram = Boolean(video && video.embed_type === "telegram");
       $("#source-fields").hidden = Boolean(video);
+      $("#embed-code-field").hidden = Boolean(video) && !storedTelegram;
 
       clearThumbAlert();
       $("#video-hint").textContent = "MP4, WebM or MOV, up to 95 MB. Bigger files: send them to your Telegram bot.";
@@ -1344,7 +1394,10 @@
     function updateDurationHint() {
       const node = $("#duration-hint");
       const seconds = durationToSeconds($("#f-duration").value);
-      const embedMissing = Boolean($("#f-embed").value.trim()) && !seconds;
+      /* An embed never reports its own length, so the duration is required for
+         an embed link AND for an embed code (a Telegram post included). */
+      const hasEmbed = Boolean($("#f-embed").value.trim() || $("#f-embed-code").value.trim());
+      const embedMissing = hasEmbed && !seconds;
       const warning = $("#duration-required");
       if (warning) warning.hidden = !embedMissing;
       $("#f-duration").setAttribute("aria-invalid", String(embedMissing));
@@ -1368,6 +1421,8 @@
         thumbnail_url: $("#f-thumb").value.trim(),
         video_url: $("#f-video").value.trim(),
         embed_url: $("#f-embed").value.trim(),
+        /* The server parses this and stores only the extracted value. */
+        embed_code: $("#f-embed-code").value.trim(),
         duration: $("#f-duration").value.trim(),
         duration_seconds: durationToSeconds($("#f-duration").value),
         views: $("#f-views").value.trim(),
@@ -1389,6 +1444,181 @@
       );
       if (!match) return raw;
       return `https://t.me/${match[1]}/${match[2]}?embed=1`;
+    }
+
+    /* ---- embed code --------------------------------------------------
+       The panel parses a pasted embed code exactly like the server does
+       (functions/_lib/embed-code.js), so the admin sees the outcome before
+       saving. This copy only reports; the server still validates and is the
+       only place a value is ever stored. Nothing here renders the paste. */
+    const EMBED_REJECTED =
+      "This embed code isn't supported. Paste a Telegram post widget code or an iframe code.";
+    const TELEGRAM_POST_RE = /^[A-Za-z0-9_]{4,32}\/\d+$/;
+    const TME_RE =
+      /^(?:https?:\/\/)?(?:www\.)?(?:t|telegram)\.me\/(?:s\/)?([A-Za-z0-9_]{4,32})\/(\d+)(?:[?#].*)?$/i;
+    const EMBED_SCRIPT_RE = /<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi;
+    const EMBED_SCRIPT_OPEN_RE = /<script\b([^>]*?)\/?>/gi;
+    const EMBED_IFRAME_RE = /<iframe\b([^>]*)>/gi;
+    const EMBED_SRC_RE = /(?:^|\s)src\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/i;
+    const EMBED_POST_RE = /(?:^|\s)data-telegram-post\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/i;
+
+    function embedAttr(attributes, pattern) {
+      const match = pattern.exec(attributes || "");
+      if (!match) return null;
+      return match[1] != null ? match[1] : match[2] != null ? match[2] : match[3] != null ? match[3] : "";
+    }
+
+    function telegramPostOf(value) {
+      const post = String(value || "").trim();
+      return TELEGRAM_POST_RE.test(post) ? post : "";
+    }
+
+    function embedPostFromLink(value) {
+      const match = TME_RE.exec(String(value || "").trim());
+      return match ? `${match[1]}/${match[2]}` : "";
+    }
+
+    /* The same accepted address as the watch page builds, never taken from
+       the paste. */
+    function telegramFromCode(text) {
+      EMBED_SCRIPT_RE.lastIndex = 0;
+      const scripts = [];
+      let match;
+      while ((match = EMBED_SCRIPT_RE.exec(text))) {
+        scripts.push({ attributes: match[1] || "", body: match[2] || "" });
+      }
+      if (!scripts.length) {
+        EMBED_SCRIPT_OPEN_RE.lastIndex = 0;
+        while ((match = EMBED_SCRIPT_OPEN_RE.exec(text))) {
+          scripts.push({ attributes: match[1] || "", body: "" });
+        }
+      }
+      const inline = scripts.some(
+        (script) => !embedAttr(script.attributes, EMBED_SRC_RE) && Boolean(String(script.body).trim())
+      );
+      for (const script of scripts) {
+        const src = embedAttr(script.attributes, EMBED_SRC_RE);
+        if (!src || !src.trim()) continue;
+        let parsed;
+        try {
+          parsed = new URL(src.trim());
+        } catch (error) {
+          continue;
+        }
+        if (parsed.protocol !== "https:" || parsed.hostname !== "telegram.org") continue;
+        const post = telegramPostOf(embedAttr(script.attributes, EMBED_POST_RE));
+        return post ? { ok: true, profile: "telegram", post } : { ok: false, inline };
+      }
+      return { ok: false, inline, scripts: scripts.length };
+    }
+
+    /* What a pasted text means — the panel's mirror of parseEmbedCode(). */
+    function parseEmbedCode(raw) {
+      const text = String(raw || "");
+      if (!text.trim()) return { ok: true, profile: "", post: "", url: "" };
+
+      const linked = embedPostFromLink(text.trim());
+      if (linked) return { ok: true, profile: "telegram", post: linked, url: "" };
+
+      const telegram = telegramFromCode(text);
+      if (telegram.ok) return { ok: true, profile: "telegram", post: telegram.post, url: "" };
+      if (telegram.inline) return { ok: false, error: EMBED_REJECTED };
+      if (telegram.scripts) {
+        if (!/<iframe\b/i.test(text)) return { ok: false, error: EMBED_REJECTED };
+      }
+
+      EMBED_IFRAME_RE.lastIndex = 0;
+      let frame;
+      while ((frame = EMBED_IFRAME_RE.exec(text))) {
+        const src = frameSrc(embedAttr(frame[1], EMBED_SRC_RE));
+        if (src) return { ok: true, profile: "iframe", post: "", url: src };
+      }
+
+      if (!/[<>]/.test(text.trim())) {
+        const src = frameSrc(text.trim().split(/\s+/)[0]);
+        if (src) {
+          const post = embedPostFromLink(src);
+          if (post) return { ok: true, profile: "telegram", post, url: "" };
+          return { ok: true, profile: "iframe", post: "", url: src };
+        }
+      }
+
+      return { ok: false, error: EMBED_REJECTED };
+    }
+
+    function frameSrc(value) {
+      const raw = String(value || "").trim();
+      if (!raw) return "";
+      const lower = raw.toLowerCase();
+      if (lower.startsWith("javascript:") || lower.startsWith("data:") || lower.startsWith("vbscript:")) return "";
+      try {
+        const parsed = new URL(raw);
+        if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return "";
+        return parsed.hostname && parsed.hostname.includes(".") ? parsed.href : "";
+      } catch (error) {
+        return "";
+      }
+    }
+
+    const embedDetect = () => $("#embed-detect");
+
+    function setEmbedDetect(text, state) {
+      const node = embedDetect();
+      if (!node) return;
+      node.textContent = text;
+      node.classList.toggle("is-ok", state === "ok");
+      node.classList.toggle("is-alert", state === "error");
+      const box = $("#f-embed-code");
+      if (box) box.setAttribute("aria-invalid", String(state === "error"));
+    }
+
+    function clearEmbedDetect() {
+      setEmbedDetect("", "");
+    }
+
+    /* The live line under the box: what will actually be stored, or why the
+       paste cannot be saved. Runs on input and on paste. */
+    function updateEmbedDetect() {
+      const raw = $("#f-embed-code").value;
+      if (!raw.trim()) {
+        clearEmbedDetect();
+        updateDurationHint();
+        return;
+      }
+      const parsed = parseEmbedCode(raw);
+      if (!parsed.ok) {
+        setEmbedDetect(parsed.error || EMBED_REJECTED, "error");
+      } else if (parsed.profile === "telegram") {
+        setEmbedDetect(`Detected Telegram post: ${parsed.post}`, "ok");
+      } else {
+        setEmbedDetect(`Detected iframe: ${parsed.url}`, "ok");
+      }
+      updateDurationHint();
+    }
+
+    /* Only one source per video. The same rule is enforced by the server.
+       An embed LINK that is a Telegram post (t.me/name/123) and an embed CODE
+       for that same post describe one source, so they are not a conflict — the
+       server turns both into the same record. Anything else is. */
+    function embedSourceConflict() {
+      const video = $("#f-video").value.trim();
+      const link = $("#f-embed").value.trim();
+      const code = $("#f-embed-code").value.trim();
+      if (video && (link || code)) {
+        return "Use either a video URL, an embed link or an embed code, not more than one.";
+      }
+      if (link && code) {
+        const parsedCode = parseEmbedCode(code);
+        const parsedLink = parseEmbedCode(link);
+        const samePost =
+          parsedCode.ok &&
+          parsedLink.ok &&
+          parsedCode.profile === "telegram" &&
+          parsedLink.profile === "telegram" &&
+          parsedCode.post === parsedLink.post;
+        if (!samePost) return "Use either an embed link or an embed code, not both.";
+      }
+      return "";
     }
 
     /* ---------------------------------------------------------------- */
@@ -2334,7 +2564,18 @@
     });
 
     $("#f-embed").addEventListener("input", updateDurationHint);
+    $("#f-embed-code").addEventListener("input", updateEmbedDetect);
+    /* Pasting is the usual way this field is filled, so the line updates
+       before the input event has even settled. */
+    $("#f-embed-code").addEventListener("paste", () => {
+      setTimeout(() => {
+        updateEmbedDetect();
+        const conflict = embedSourceConflict();
+        if (conflict) toast(conflict, true);
+      }, 0);
+    });
     $("#f-embed").addEventListener("blur", () => {
+      routeEmbedLinkInput();
       const normalized = toEmbedUrl($("#f-embed").value);
       if (normalized && normalized !== $("#f-embed").value) $("#f-embed").value = normalized;
       updateDurationHint();
@@ -2428,9 +2669,22 @@
           toast("A title is required", true);
           return;
         }
-        if (!state.editingId && body.video_url && body.embed_url) {
-          toast("Use either a video URL or an embed link", true);
+
+        /* Only one source, and a pasted code must be understood. Both are
+           checked again on the server; nothing invalid leaves the panel. */
+        const conflict = embedSourceConflict();
+        if (conflict) {
+          toast(conflict, true);
           return;
+        }
+        if (body.embed_code) {
+          const parsed = parseEmbedCode(body.embed_code);
+          if (!parsed.ok) {
+            setEmbedDetect(parsed.error || EMBED_REJECTED, "error");
+            $("#f-embed-code").focus();
+            toast(parsed.error || EMBED_REJECTED, true);
+            return;
+          }
         }
 
         /* If no picture could be made, the last thing the admin sees is the

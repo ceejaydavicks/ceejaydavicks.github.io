@@ -6,6 +6,13 @@
    ========================================================================== */
 
 import { boolInt, cleanText, safeAssetUrl, safeHttpUrl } from "./http.js";
+import {
+  cleanEmbedType,
+  EMBED_REJECTED,
+  embedPostOf,
+  embedTypeOf,
+  parseEmbedCode
+} from "./embed-code.js";
 
 /* ---- duration -----------------------------------------------------------
    A video's length is stored twice:
@@ -90,6 +97,11 @@ export function cleanTags(value) {
   return out;
 }
 
+/* One message for every way two sources are combined, so the rule reads the
+   same in the panel, the API and the bot. */
+export const SOURCE_CONFLICT =
+  "Use either a video URL, an embed link or an embed code, not more than one.";
+
 export function rowToInput(row) {
   return {
     title: row.title,
@@ -98,6 +110,13 @@ export function rowToInput(row) {
     thumbnail_url: row.thumbnail_url,
     video_url: row.video_url,
     embed_url: row.embed_url,
+    /* A pasted Telegram widget lives in its own two columns, not in embed_url.
+       Handing the post back as the "embed code" of the row is what lets an
+       edit keep the widget without ever re-reading (or re-storing) markup. */
+    embed_code:
+      embedTypeOf(row) === "telegram"
+        ? `https://t.me/${embedPostOf(row)}`
+        : row.embed_url || "",
     duration: row.duration,
     duration_seconds: row.duration_seconds,
     views: row.views,
@@ -126,18 +145,68 @@ export function validateVideoInput(body = {}, { requireSource = false } = {}) {
     return { error: "Video URL must be a valid http(s) link or an uploaded file." };
   }
 
+  /* ---- the source: a video URL, an embed link, or a pasted embed code ----
+     A Telegram post may arrive three ways — pasted widget code, a plain
+     `t.me/<name>/<id>` link in the embed field, or an API caller passing the
+     stored `embed_type`/`embed_post`. All three end up as the same two inert
+     values. Raw markup is never kept: parseEmbedCode() returns only a post
+     reference or an https address. */
   const rawEmbed = typeof body.embed_url === "string" ? body.embed_url.trim() : "";
-  const embed = safeHttpUrl(rawEmbed);
-  if (rawEmbed && !embed) {
-    return { error: "Embed link must be a valid http(s) link." };
+  const codeGiven = typeof body.embed_code === "string";
+  const embedGiven = typeof body.embed_url === "string";
+  let rawCode = codeGiven ? body.embed_code.trim() : "";
+
+  /* API callers (and the bot) may hand back the stored columns directly. Only
+     when no embed field was given at all — otherwise clearing the embed in the
+     panel would resurrect the old post. */
+  if (!rawCode && !rawEmbed && !codeGiven && !embedGiven && cleanEmbedType(body.embed_type) === "telegram") {
+    const storedPost = String(body.embed_post == null ? "" : body.embed_post).trim();
+    if (storedPost) rawCode = `https://t.me/${storedPost}`;
   }
 
-  if (video && embed) {
-    return { error: "Use either a video URL or an embed link, not both." };
+  let embedType = "";
+  let embedPost = "";
+  let embed = "";
+
+  if (rawCode) {
+    const code = parseEmbedCode(rawCode);
+    if (!code.ok) return { error: code.error || EMBED_REJECTED };
+    if (code.type === "telegram") {
+      embedType = "telegram";
+      embedPost = code.post;
+    } else {
+      embedType = "iframe";
+      embed = code.url;
+    }
   }
 
-  if (requireSource && !video && !embed) {
-    return { error: "Add a video URL (or an embed link) so the video can play." };
+  if (rawEmbed) {
+    /* A Telegram post link is not an iframe: it becomes the same Telegram
+       record a pasted widget code makes. The same post written both ways is
+       ONE source, never a conflict. */
+    const link = parseEmbedCode(rawEmbed);
+    if (link.ok && link.type === "telegram") {
+      embedType = "telegram";
+      embedPost = link.post;
+      embed = "";
+    } else {
+      if (embedPost) {
+        return { error: SOURCE_CONFLICT };
+      }
+      embed = safeHttpUrl(rawEmbed);
+      if (!embed) {
+        return { error: "Embed link must be a valid http(s) link." };
+      }
+      embedType = "iframe";
+    }
+  }
+
+  if (video && (embed || embedPost)) {
+    return { error: SOURCE_CONFLICT };
+  }
+
+  if (requireSource && !video && !embed && !embedPost) {
+    return { error: "Add a video URL, an embed link or an embed code so the video can play." };
   }
 
   /* An embed usually cannot report its own length, so whatever was typed wins;
@@ -165,6 +234,8 @@ export function validateVideoInput(body = {}, { requireSource = false } = {}) {
       thumbnail_url: thumbnail,
       video_url: video,
       embed_url: embed,
+      embed_type: embedPost ? "telegram" : embedType,
+      embed_post: embedPost,
       duration: durationLabel,
       duration_seconds: durationSeconds,
       views: cleanText(body.views, 32),
