@@ -1,0 +1,523 @@
+/* ============================================================================
+   PUBLIC PAGES — server-rendered content, readable URLs, one canonical address.
+   ----------------------------------------------------------------------------
+   Every public page is a static HTML file. This Function fills that file in
+   before it reaches the browser, so the page is complete with JavaScript off:
+
+     - the first 24 video cards, as real markup (real <a href>, <img> with
+       width/height/alt, the title as text);
+     - one <h1> per page and a sensible heading order;
+     - a unique <title>, description, canonical, social tags and JSON-LD;
+     - on a watch page, the video's own title, caption and breadcrumb.
+
+   It also owns the URL shapes:
+     /watch/61-legs-up-dick-in   the readable form (canonical)
+     /watch/61  /watch/61?x=1    → 301 to the readable form
+     /watch/?v=61 (the old URL)  → 301 to the readable form
+     ?sort=… ?filter=… ?q=…      → rendered, but noindex
+
+   Nothing here serves a different body to a crawler: the same HTML goes to
+   everyone. The age gate stays a visual overlay on top of it.
+   ========================================================================== */
+
+import {
+  breadcrumbJsonLd,
+  clampText,
+  cleanUrl,
+  escapeAttr,
+  HOME_DESCRIPTION,
+  injectHead,
+  SECTION_ROUTES,
+  sectionBreadcrumb,
+  sectionPath,
+  SITE_NAME,
+  watchPath,
+  websiteJsonLd
+} from "./seo.js";
+import {
+  categoriesOf,
+  isShortSeconds,
+  readCatalogue,
+  readCategoryDescriptions,
+  readSiteDescription,
+  rowsForCategory,
+  rowsForSection,
+  SEO_CARD_LIMIT,
+  seoGrid,
+  seoIntro
+} from "./seo-data.js";
+import { absoluteImageUrl, watchMeta } from "./watch-meta.js";
+
+const PLACEHOLDER = "/assets/embed-placeholder.webp";
+
+/* The intro paragraph the visitor reads at the bottom of the page. The admin's
+   own text always wins; when it is missing the section uses one short, honest
+   sentence so the page is never bare. */
+function defaultIntro(section, category) {
+  if (category) return `${category} videos on ${SITE_NAME}, newest first.`;
+  if (section === "shorts") return `Short clips on ${SITE_NAME}, newest first.`;
+  if (section === "movies") return `Full-length videos on ${SITE_NAME}, newest first.`;
+  if (section === "library") return `Every video on ${SITE_NAME}, newest first.`;
+  return "";
+}
+
+/* ---- small HTML helpers -------------------------------------------------- */
+
+function setAttribute(html, selector, attribute, value) {
+  const pattern = selectorToRegExp(selector);
+  return html.replace(pattern, (tag) => {
+    const cleaned = tag.replace(
+      new RegExp(`\\s${attribute}\\s*=\\s*("[^"]*"|'[^']*')`, "i"),
+      ""
+    );
+    return cleaned.replace(/>$/, ` ${attribute}="${escapeAttr(value)}">`);
+  });
+}
+
+function selectorToRegExp(selector) {
+  const id = String(selector || "").replace(/^#/, "");
+  return new RegExp(`<([a-z0-9-]+)([^>]*\\sid="${id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}"[^>]*)>`, "i");
+}
+
+/* The server owns these headings: it always writes its own text into them
+   (the shell ships a placeholder like "Discover", and a category page has to
+   rename it). */
+function setText(html, selector, text) {
+  const id = String(selector || "").replace(/^#/, "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const pattern = new RegExp(
+    `(<([a-z0-9-]+)\\b[^>]*?\\sid="${id}"[^>]*>)([\\s\\S]*?)(</\\2>)`,
+    "i"
+  );
+  return html.replace(pattern, (whole, open, tag, inner, close) => `${open}${text}${close}`);
+}
+
+/* Replace the contents of an empty element, whatever order its attributes are
+   in (id before class or after). A non-empty element is left alone: the client
+   already put something there. */
+function fillById(html, id, markup) {
+  if (!markup) return html;
+  const safe = String(id || "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const pattern = new RegExp(
+    `(<([a-z0-9-]+)\\b[^>]*?\\sid="${safe}"[^>]*?>)([\\s\\S]*?)(</\\2>)`,
+    "i"
+  );
+  return html.replace(pattern, (whole, open, tag, inner, close) =>
+    inner.trim() ? whole : `${open}${markup}${close}`
+  );
+}
+
+function showById(html, id) {
+  const safe = String(id || "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return html.replace(
+    new RegExp(`(<[a-z0-9-]+\\b[^>]*\\sid="${safe}"[^>]*?)\\s+hidden(?=[\\s>])`, "gi"),
+    "$1"
+  );
+}
+
+function injectBeforeClose(html, tag, markup) {
+  if (!markup) return html;
+  const close = `</${tag}>`;
+  const at = html.lastIndexOf(close);
+  if (at < 0) return html;
+  return `${html.slice(0, at)}${markup}\n${html.slice(at)}`;
+}
+
+/* Hide an element (an attribute the shell's own script also uses). */
+function hideById(html, id) {
+  const safe = String(id || "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return html.replace(
+    new RegExp(`(<[a-z0-9-]+\\b[^>]*?\\sid="${safe}")(?=[\\s>])`, "i"),
+    '$1 hidden'
+  );
+}
+
+/* The same rows the cards were built from, as JSON. A page whose feed request
+   fails still has these, so the browser can draw the landing view itself
+   instead of a skeleton. Only the fields a card needs; no dates, ever. The
+   JSON is escaped so a title can never close the <script>. */
+export function cardsJson(rows) {
+  const list = (rows || []).map((row) => ({
+    id: String(row.id == null ? "" : row.id),
+    title: String(row.title || ""),
+    thumbnail_url: String(row.thumbnail_url || ""),
+    duration: String(row.duration || ""),
+    duration_seconds: Number(row.duration_seconds) || 0,
+    orientation: row.orientation === "vertical" ? "vertical" : "horizontal",
+    views: String(row.views == null ? "" : row.views),
+    tag: String(row.tag || ""),
+    tags: String(row.tags || ""),
+    creator: String(row.creator || "")
+  }));
+  if (!list.length) return "";
+  return `<script type="application/json" id="seo-cards">${JSON.stringify(list).replace(
+    /</g,
+    "\\u003c"
+  )}</script>`;
+}
+
+/* The intro block is the last thing inside <main>: visible text at the bottom
+   of the page, still part of the page's own content (a paragraph after the
+   footer would be both odd to read and easy for a crawler to discount). */
+function injectIntro(html, markup) {
+  if (!markup) return html;
+  const at = html.lastIndexOf("</main>");
+  if (at < 0) return html;
+  return `${html.slice(0, at)}${markup}\n  ${html.slice(at)}`;
+}
+
+function sectionHeading(section, category) {
+  if (category) return category;
+  if (section === "shorts") return "Shorts";
+  if (section === "movies") return "Movies";
+  if (section === "library") return "Full library";
+  return "Discover";
+}
+
+/* ---- the grid ------------------------------------------------------------ */
+
+function gridFor(html, rows) {
+  if (!rows.length) return html;
+  return fillById(html, "discover-grid", seoGrid(rows, { columns: 4 }));
+}
+
+/* Home: the Discover grid. Shorts / Movies / Library: the catalogue grid with
+   its heading. A category: the filtered grid. */
+function renderListPage(html, { rows, section, category, columns }) {
+  const heading = sectionHeading(section, category);
+  const cards = seoGrid(rows, { columns });
+
+  if (section === "home" && !category) {
+    let out = fillById(html, "discover-grid", cards);
+    out = showById(out, "discover-section");
+    return out;
+  }
+
+  if (section === "home" && category) {
+    /* A category is still the Discover feed, just filtered: the one <h1> names
+       the category, and the section is shown with the filtered cards. */
+    let out = fillById(html, "discover-grid", cards);
+    out = setText(out, "discover-title", escapeHtmlText(heading));
+    out = showById(out, "discover-section");
+    return out;
+  }
+
+  let out = fillById(html, "catalogue-seo-grid", cards);
+  out = setText(out, "catalogue-title", escapeHtmlText(heading));
+  out = showById(out, "catalogue-section");
+  return out;
+}
+
+function escapeHtmlText(value) {
+  return String(value == null ? "" : value)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+}
+
+/* ---- the watch page ------------------------------------------------------ */
+
+function renderWatch(html, { title, caption, metaLine, breadcrumb }) {
+  let out = html;
+  out = setText(out, "watch-title", escapeHtmlText(title));
+  if (caption) {
+    out = setText(out, "watch-caption", escapeHtmlText(caption));
+    out = showById(out, "watch-caption");
+  }
+  if (metaLine) {
+    out = setText(out, "watch-meta", metaLine);
+  }
+  return out;
+}
+
+/* ---- the entry point ----------------------------------------------------- */
+
+/* Which addresses are not pages in their own right: a search, a filter, a sort,
+   a page number, or a shared link carrying tracking parameters. They render
+   normally — a visitor who followed the link gets exactly what they asked for —
+   but they are noindex and they point at the clean page.
+   `utm_*`, `fbclid`, `gclid`, `ref` and friends are on the list for the same
+   reason: two thousand inbound links with two thousand different tails must not
+   look like two thousand pages. */
+const NOINDEX_PARAMS = [
+  "q",
+  "query",
+  "search",
+  "sort",
+  "filter",
+  "page",
+  "p",
+  "utm_source",
+  "utm_medium",
+  "utm_campaign",
+  "utm_term",
+  "utm_content",
+  "fbclid",
+  "gclid",
+  "ref"
+];
+
+function isSearchNoindex(url) {
+  const params = url.searchParams;
+  return NOINDEX_PARAMS.some((name) => (params.get(name) || "").trim() !== "");
+}
+
+/* The canonical origin of THIS request. Production is https; a local
+   `wrangler pages dev` origin is http. Everything is derived from it, so the
+   tags are correct on the domain, on the preview host and locally. */
+function originOf(url) {
+  return url.origin;
+}
+
+/* A Telegram / WhatsApp preview needs a real image. The share image wins, then
+   the thumbnail, then the site's own 1200x630 logo. */
+function socialImage(row, origin) {
+  const share = absoluteImageUrl(row && row.share_image_url, origin);
+  if (share) return { url: share, width: 1200, height: 630, type: "image/jpeg" };
+  const thumb = absoluteImageUrl(row && row.thumbnail_url, origin);
+  if (thumb) return { url: thumb, width: 0, height: 0, type: "" };
+  return { url: `${origin}/assets/og-logo-v2.png`, width: 1200, height: 630, type: "image/png" };
+}
+
+export async function pageMeta(env, url, catalogue = null) {
+  const params = url.searchParams;
+  const origin = originOf(url);
+  const view = String(params.get("view") || "").trim().toLowerCase();
+  const section = SECTION_ROUTES[view] ? view : "home";
+  const category = String(params.get("category") || "").trim();
+  const noindex = isSearchNoindex(url);
+
+  /* Home, Shorts, Movies, Library and category pages share one canonical
+     address each; a filtered or sorted view is the same page, so it is
+     noindex and points at the unfiltered canonical. */
+  let canonical;
+  let title;
+  let description;
+  let jsonLd = [];
+  let heading;
+  let introText = "";
+  let rows = [];
+  let categoryName = "";
+
+  if (category) {
+    categoryName = category.slice(0, 64);
+    canonical = cleanUrl(origin, "/", new URLSearchParams(`category=${categoryName}`), ["category"]);
+    heading = categoryName;
+    const all = catalogue || (await readCatalogue(env, 600));
+    rows = rowsForCategory(all, categoryName);
+    /* Titles stay under 60 characters and descriptions under 155, whatever the
+       tag is called: a very long category name is shortened for the search
+       result, never for the page itself. */
+    const shortName = clampText(categoryName, 36);
+    title = clampText(`${shortName} videos - ${SITE_NAME}`, 59);
+    description = clampText(
+      `${categoryName} videos on ${SITE_NAME}: ${rows.length} clip${
+        rows.length === 1 ? "" : "s"
+      }, newest first, each with a poster, its length and one tap to playback.`,
+      154
+    );
+  } else {
+    const route = SECTION_ROUTES[section];
+    canonical = cleanUrl(origin, "/", new URLSearchParams(sectionPath(section).split("?")[1] || ""), [
+      "view"
+    ]);
+    title = route.title;
+    description = route.description;
+    heading = sectionHeading(section, "");
+    const all = catalogue || (await readCatalogue(env, 600));
+    rows = section === "home" ? all : rowsForSection(all, section);
+  }
+
+  const siteDescription = (await readSiteDescription(env)) || HOME_DESCRIPTION;
+  const descriptions = category ? await readCategoryDescriptions(env) : new Map();
+
+  /* The visible intro paragraph: a category's own description, otherwise the
+     site description the admin wrote, otherwise one calm sentence. Never an
+     empty heading with no text under it. */
+  if (category) {
+    introText =
+      descriptions.get(categoryName.toLowerCase()) ||
+      siteDescription ||
+      defaultIntro(section, categoryName);
+  } else if (section === "home") {
+    introText = siteDescription || HOME_DESCRIPTION;
+  } else {
+    introText = siteDescription || defaultIntro(section, "");
+  }
+
+  if (!category && section === "home") {
+    description = HOME_DESCRIPTION;
+    jsonLd.push(websiteJsonLd(origin));
+  } else {
+    jsonLd.push(breadcrumbJsonLd(origin, sectionBreadcrumb(section, category ? categoryName : "")));
+  }
+
+  return {
+    kind: "list",
+    origin,
+    noindex,
+    section,
+    category: categoryName,
+    canonical,
+    title,
+    description,
+    heading,
+    rows: rows.slice(0, SEO_CARD_LIMIT),
+    jsonLd,
+    intro: introText,
+    siteDescription
+  };
+}
+
+export async function renderListHtml(env, url, html) {
+  /* One read of the catalogue per request: the page's cards and its category
+     links come from the same rows. */
+  const catalogue = await readCatalogue(env, 600);
+  const meta = await pageMeta(env, url, catalogue);
+  const categories = categoriesOf(catalogue);
+
+  let out = renderListPage(html, {
+    rows: meta.rows,
+    section: meta.section,
+    category: meta.category,
+    columns: 4
+  });
+
+  /* Category links stay crawlers-visible even when JavaScript never runs. */
+  if (categories.length) {
+    const current = String(meta.category || "").toLowerCase();
+    const chip = (label) =>
+      `<a class="chip${label.toLowerCase() === current ? " is-active" : ""}" href="${
+        label === "All" ? "/" : `/?category=${encodeURIComponent(label)}`
+      }" data-chip="${escapeAttr(label)}"${
+        label.toLowerCase() === current ? ' aria-current="page"' : ""
+      } data-seo-chip>${escapeHtmlText(label)}</a>`;
+
+    out = out.replace(
+      /<div class="chips" id="chips" role="group" aria-label="Filter videos by category"><\/div>/i,
+      `<div class="chips" id="chips" role="group" aria-label="Filter videos by category">${[
+        chip("All"),
+        ...categories.map(chip)
+      ].join("")}</div>`
+    );
+  }
+
+  /* The intro heading names the page, the text is the admin's own copy. */
+  const introHeading = meta.category ? `About ${meta.category}` : `About ${SITE_NAME}`;
+  out = injectIntro(out, cardsJson(meta.rows) + seoIntro(meta.intro, introHeading));
+
+  return injectHead(out, {
+    title: meta.title,
+    description: meta.description,
+    canonical: meta.canonical,
+    ogImage: `${meta.origin}/assets/og-logo-v2.png`,
+    imageWidth: 1200,
+    imageHeight: 630,
+    imageType: "image/png",
+    noindex: meta.noindex,
+    jsonLd: meta.jsonLd
+  });
+}
+
+/* The watch page: readable URL, own title/caption/head, breadcrumb, and the
+   same 24-card "More like this" grid the browser fills in later. */
+/* Two reasons the page's own script would stop showing the video, both handled
+   before the page is sent:
+   - the server could not read the row (a database hiccup). The page's script
+     still has the catalogue and will render the video, so the server leaves the
+     shell alone instead of writing "not available" over a working video.
+   - the row exists but is a draft (no playable source), so the page says so —
+     in the HTML, for a visitor without JavaScript too. */
+export async function renderWatchMissingHtml(env, url, html, target, row) {
+  const origin = originOf(url);
+  const path = watchPath(target.id, "");
+  const meta = await watchMeta(env, origin, target.id);
+
+  if (!row) {
+    return injectHead(html, {
+      title: `Watch · ${SITE_NAME}`,
+      description: HOME_DESCRIPTION,
+      canonical: `${origin}${path}`,
+      ogImage: `${origin}/assets/og-logo-v2.png`,
+      imageWidth: 1200,
+      imageHeight: 630,
+      imageType: "image/png",
+      ogType: "video.other",
+      noindex: true
+    });
+  }
+
+  const title = `${row.title || "Video"} · ${SITE_NAME}`;
+  const description = `This video is not available on ${SITE_NAME}.`;
+  let out = setText(html, "watch-title", "This video is not available");
+  out = setText(out, "watch-caption", "It may have been removed from the library.");
+  out = showById(out, "watch-caption");
+  out = hideById(out, "watch-player");
+
+  return injectHead(out, {
+    title,
+    description,
+    canonical: `${origin}${path}`,
+    ogImage: `${origin}/assets/og-logo-v2.png`,
+    imageWidth: 1200,
+    imageHeight: 630,
+    imageType: "image/png",
+    ogType: "video.other",
+    noindex: true
+  });
+}
+
+export async function renderWatchHtml(env, url, html, target, row) {
+  const origin = originOf(url);
+  const path = watchPath(target.id, row && row.title);
+  const meta = await watchMeta(env, origin, target.id);
+  const title = row && row.title ? meta.title : `Watch · ${SITE_NAME}`;
+  /* Under 155 characters whatever the caption's length: the full caption is on
+     the page, the description is the one line a search result shows. */
+  const description = clampText((row && meta.description) || HOME_DESCRIPTION, 154);
+
+  /* The same three lines the page's own script writes, in the same markup, so
+     enabling JavaScript never reflows the page. */
+  const metaBits = row
+    ? [
+        row.creator ? `<span>${escapeHtmlText(row.creator)}</span>` : "",
+        row.views ? `<span>${escapeHtmlText(row.views)} views</span>` : "",
+        row.duration ? `<span>${escapeHtmlText(row.duration)}</span>` : "",
+        isShortSeconds(Number(row.duration_seconds) || 0)
+          ? '<span class="watch__short">Short</span>'
+          : ""
+      ].filter(Boolean)
+    : [];
+
+  let out = renderWatch(html, {
+    title: row ? row.title : "Video",
+    caption: row ? row.caption : "",
+    metaLine: metaBits.join('<span class="watch__dot" aria-hidden="true">·</span>')
+  });
+
+  /* "More like this": newest-first, without the video itself. */
+  const catalogue = await readCatalogue(env, 60);
+  const related = catalogue.filter((item) => String(item.id) !== String(target.id)).slice(0, SEO_CARD_LIMIT);
+  out = fillById(out, "related-grid", seoGrid(related, { columns: 4 }));
+
+  const image = socialImage(row, origin);
+
+  return injectHead(out, {
+    title,
+    description,
+    canonical: `${origin}${path}`,
+    ogImage: image.url,
+    imageWidth: image.width,
+    imageHeight: image.height,
+    imageType: image.type,
+    ogType: "video.other",
+    jsonLd: [
+      breadcrumbJsonLd(origin, [
+        { name: "Home", path: "/" },
+        { name: (row && row.tag) || "Videos", path: (row && row.tag) ? `/?category=${encodeURIComponent(row.tag)}` : "/?view=library" },
+        { name: (row && row.title) || "Video", path }
+      ])
+    ]
+  });
+}
+
+export { PLACEHOLDER, isSearchNoindex };

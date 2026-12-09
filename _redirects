@@ -1,1 +1,9 @@
+# ---- ONE CANONICAL ADDRESS ------------------------------------------------
+# https://bootymansion.com is the site. The www host and the Pages preview host
+# are aliases: they answer with one permanent redirect, keeping path + query.
+# Cloudflare Pages applies these before any Function runs.
+https://www.bootymansion.com/*  https://bootymansion.com/:splat  301
+https://boootymansion.pages.dev/*  https://bootymansion.com/:splat  301
+
+# The watch page lives at /watch/ and needs its trailing slash.
 /watch   /watch/   301

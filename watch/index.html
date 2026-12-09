@@ -10,15 +10,17 @@
   <meta name="rating" content="adult">
   <meta name="RATING" content="RTA-5042-1996-1400-1577-RTA">
 
-  <!-- The watch page has its own title and meta tags; they are filled in
-       with the video that is opened. -->
+  <!-- The watch page's own title and meta tags. The server replaces all of
+       them with the video's (functions/watch/[id].js → _lib/seo-page.js), from
+       the readable address — /watch/61-legs-up-dick-in. These values are what a
+       request that reaches the file without that Function sees. -->
   <title>Watch · BootyMansion</title>
   <meta name="description" id="meta-description" content="Watch the latest releases on BootyMansion.">
   <meta property="og:type" content="video.other">
   <meta property="og:title" id="og-title" content="Watch · BootyMansion">
   <meta property="og:description" id="og-description" content="Watch the latest releases on BootyMansion.">
-  <meta property="og:image" id="og-image" content="">
-  <link rel="canonical" id="canonical" href="">
+  <meta property="og:image" id="og-image" content="https://bootymansion.com/assets/og-logo-v2.png">
+  <link rel="canonical" id="canonical" href="https://bootymansion.com/watch/">
 
   <link rel="icon" type="image/png" sizes="16x16" href="/assets/favicon-v2-16.png">
   <link rel="icon" type="image/png" sizes="32x32" href="/assets/favicon-v2-32.png">
@@ -79,6 +81,14 @@
 
   <main id="main" class="shell watch">
     <!-- Static placeholders so a slow catalogue request never shows an empty page. -->
+    <!-- The video's own title and caption are already in the HTML (the server
+         wrote them), so there is nothing to wait for: show them at once. The
+         loader is an overlay, so the page underneath is complete from the
+         first frame. -->
+    <script>
+      document.documentElement.classList.add("seo-cards");
+    </script>
+
     <div class="feed-skeleton" id="watch-skeleton" aria-hidden="true">
       <div class="skeleton-poster skeleton-poster--wide"></div>
       <div class="skeleton-line"></div>
@@ -168,6 +178,20 @@
   </footer>
 
   <script type="module" src="/assets/watch.js"></script>
+  <script id="preloader-guard">
+    /* The loader is created when preloader.js runs. On a page whose content is
+       already in the HTML the `load` event can have fired by then, and the
+       loader would sit over a finished page until its 8s failsafe. Hide it
+       immediately in that case. */
+    (function () {
+      var preloader = document.getElementById("preloader");
+      if (!preloader) return;
+      var hide = function () { preloader.classList.add("is-done"); };
+      if (document.readyState === "complete") hide();
+      else window.addEventListener("load", hide, { once: true });
+      window.setTimeout(hide, 8000);
+    })();
+  </script>
   <script>
     (function () {
       var year = document.getElementById("current-year");

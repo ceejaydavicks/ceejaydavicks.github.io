@@ -698,6 +698,73 @@ export async function writeSettings(env, patch) {
   return readSettings(env);
 }
 
+/* ---- page descriptions --------------------------------------------------
+   The intro copy the public pages show. Two kinds, both plain text:
+     site_description            the home page's introduction
+     category_desc:<Category>    an optional introduction for one category
+   They are kept apart from SETTINGS_KEYS because there is one row per
+   category, and because the public JSON settings payload must not grow a
+   field for every category in the catalogue. */
+
+export const SITE_DESCRIPTION_KEY = "site_description";
+export const CATEGORY_DESCRIPTION_PREFIX = "category_desc:";
+
+/* Every stored description, ready for the admin panel: the site text plus one
+   entry per category, keyed by the category's stored name (not lower-cased, so
+   the field label reads naturally). */
+export async function readDescriptions(env) {
+  const { results } = await env.DB
+    .prepare("SELECT key, value FROM settings WHERE key = ? OR key LIKE ?")
+    .bind(SITE_DESCRIPTION_KEY, `${CATEGORY_DESCRIPTION_PREFIX}%`)
+    .all();
+
+  let siteDescription = "";
+  const categoryDescriptions = {};
+  for (const row of results || []) {
+    const key = String(row.key || "");
+    const value = row.value == null ? "" : String(row.value);
+    if (key === SITE_DESCRIPTION_KEY) siteDescription = value;
+    else if (key.startsWith(CATEGORY_DESCRIPTION_PREFIX)) {
+      const name = key.slice(CATEGORY_DESCRIPTION_PREFIX.length).trim();
+      if (name) categoryDescriptions[name] = value;
+    }
+  }
+  return { siteDescription, categoryDescriptions };
+}
+
+/* Saves descriptions. A category that is absent from the patch keeps its text;
+   a category sent as an empty string has its row deleted, so clearing a field
+   in the panel really clears it. The category name is the settings key, so it
+   is normalised the same way a tag is (trimmed, no commas, 64 characters). */
+export async function writeDescriptions(env, { siteDescription, categoryDescriptions } = {}) {
+  const statements = [];
+  const upsert = (key, value) =>
+    env.DB
+      .prepare(
+        "INSERT INTO settings (key, value, updated_at) VALUES (?, ?, datetime('now')) " +
+          "ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at"
+      )
+      .bind(key, value);
+
+  if (typeof siteDescription === "string") {
+    if (siteDescription.trim()) statements.push(upsert(SITE_DESCRIPTION_KEY, siteDescription));
+    else statements.push(env.DB.prepare("DELETE FROM settings WHERE key = ?").bind(SITE_DESCRIPTION_KEY));
+  }
+
+  if (categoryDescriptions && typeof categoryDescriptions === "object") {
+    for (const [rawName, rawText] of Object.entries(categoryDescriptions)) {
+      const name = String(rawName || "").replace(/[,\u0000-\u001f]/g, " ").trim().slice(0, 64);
+      if (!name) continue;
+      const key = `${CATEGORY_DESCRIPTION_PREFIX}${name}`;
+      const text = typeof rawText === "string" ? rawText : "";
+      if (text.trim()) statements.push(upsert(key, text));
+      else statements.push(env.DB.prepare("DELETE FROM settings WHERE key = ?").bind(key));
+    }
+  }
+
+  if (statements.length) await env.DB.batch(statements);
+}
+
 /* ---- catalogue content version -----------------------------------------
    One integer in the settings table, bumped by EVERY write that can change
    what the public pages show: adding, editing, deleting or pinning a video

@@ -113,7 +113,9 @@ Settings changes apply to the **next** deployment:
 1. **Deployments** tab → the newest deployment → **⋯ → Retry deployment**
    (or push any tiny commit).
 2. Wait for **Success**.
-3. Open `https://YOUR-SITE.pages.dev/api/health` — this page exists for exactly
+3. Open `https://bootymansion.com/api/health` (the preview host
+   `https://YOUR-SITE.pages.dev/api/health` still answers, but a browser is sent
+   to the real domain first) — this page exists for exactly
    this moment. It reports, without revealing any secret:
 
    ```json
@@ -141,7 +143,7 @@ Settings changes apply to the **next** deployment:
 
 ## Part 6 — Sign in to the admin
 
-1. Open `https://YOUR-SITE.pages.dev/admin` (or `https://yourdomain.com/admin`).
+1. Open `https://bootymansion.com/admin`.
    There is no link to it anywhere on the site, and it asks search engines not to
    index it. If sign-in ever fails, open `/api/health` first — the login card also
    links to it.
@@ -317,7 +319,7 @@ Open this URL in your phone browser, replacing `TOKEN` and `SECRET`
 (`SECRET` is your `TELEGRAM_WEBHOOK_SECRET`, written twice):
 
 ```
-https://api.telegram.org/botTOKEN/setWebhook?url=https://YOUR-SITE.pages.dev/api/telegram/SECRET&secret_token=SECRET&allowed_updates=["message","channel_post","edited_message"]
+https://api.telegram.org/botTOKEN/setWebhook?url=https://bootymansion.com/api/telegram/SECRET&secret_token=SECRET&allowed_updates=["message","channel_post","edited_message"]
 ```
 
 The `allowed_updates` part matters: without `channel_post` Telegram never tells
@@ -326,13 +328,18 @@ nothing.
 
 You should see `{"ok":true,"result":true,"description":"Webhook was set"}`.
 
+> **Already registered with the pages.dev address?** The preview host is now an
+> alias: it answers every request with a 301 to `https://bootymansion.com`. Run
+> the `setWebhook` call above once more (or the `POST` below) so Telegram holds
+> the final address and does not follow a redirect on every delivery.
+
 ### The easy way: let the site register itself
 
 Once `TELEGRAM_BOT_TOKEN` and `TELEGRAM_WEBHOOK_SECRET` are saved and the
 deployment is retried, open this on your phone:
 
 ```
-https://YOUR-SITE.pages.dev/api/telegram/setup?secret=SECRET
+https://bootymansion.com/api/telegram/setup?secret=SECRET
 ```
 
 It reports what Telegram says about your bot — whether the token works, which
@@ -345,7 +352,7 @@ URL, send a **POST** to the same address (a browser will not do that, so use
 `curl` or a REST client):
 
 ```sh
-curl -X POST "https://YOUR-SITE.pages.dev/api/telegram/setup?secret=SECRET" \
+curl -X POST "https://bootymansion.com/api/telegram/setup?secret=SECRET" \
   -H "content-type: application/json" -d '{"drop_pending_updates":true}'
 ```
 
@@ -422,7 +429,7 @@ scraped page lists becomes its own row.
 You need Node.js once:
 
 ```sh
-npx wrangler pages dev . --d1 DB --r2 MEDIA
+npx wrangler pages dev . --d1 DB --r2 MEDIA --port 8788
 ```
 
 The leading `.` is the static output directory. Wrangler may print *"A Wrangler

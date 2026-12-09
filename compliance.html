@@ -6,6 +6,22 @@
   <meta name="theme-color" content="#050507">
   <meta name="color-scheme" content="dark light">
   <meta name="robots" content="index,follow">
+  <!-- The canonical address: the host without www, the page without a query.
+       A crawler indexes this URL and only this URL. -->
+  <link rel="canonical" href="https://bootymansion.com/compliance.html">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="BootyMansion">
+  <meta property="og:title" content="18 U.S.C. 2257 & Compliance · BootyMansion">
+  <meta property="og:description" content="Age-restriction, labelling and 18 U.S.C. §2257 compliance information for BootyMansion.">
+  <meta property="og:url" content="https://bootymansion.com/compliance.html">
+  <meta property="og:image" content="https://bootymansion.com/assets/og-logo-v2.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:type" content="image/png">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="18 U.S.C. 2257 & Compliance · BootyMansion">
+  <meta name="twitter:description" content="Age-restriction, labelling and 18 U.S.C. §2257 compliance information for BootyMansion.">
+  <meta name="twitter:image" content="https://bootymansion.com/assets/og-logo-v2.png">
   <meta name="rating" content="adult">
   <meta name="RATING" content="RTA-5042-1996-1400-1577-RTA">
 
@@ -40,6 +56,20 @@
 <body>
   <script src="./assets/age-gate.js"></script>
   <script src="./assets/preloader.js"></script>
+  <script id="preloader-guard">
+    /* The loader is created when preloader.js runs. On a page whose content is
+       already in the HTML the `load` event can have fired by then, and the
+       loader would sit over a finished page until its 8s failsafe. Hide it
+       immediately in that case. */
+    (function () {
+      var preloader = document.getElementById("preloader");
+      if (!preloader) return;
+      var hide = function () { preloader.classList.add("is-done"); };
+      if (document.readyState === "complete") hide();
+      else window.addEventListener("load", hide, { once: true });
+      window.setTimeout(hide, 8000);
+    })();
+  </script>
   <!-- Shared data loader: supplies the Telegram and Live chat links (and the
        pages' cached JSON) without a second request path. -->
   <script defer src="./assets/catalogue.js"></script>

@@ -2683,6 +2683,47 @@
   word-spacing: normal;
 }
 
+/* ============================================================================
+   THE PAGE INTRODUCTION (server-rendered)
+   ----------------------------------------------------------------------------
+   One short paragraph the server writes at the bottom of every list page: the
+   text the admin wrote in Settings. It is real page content, visible with or
+   without JavaScript, so it is set in the page's own type — no card, no panel,
+   nothing that looks like an advertisement. Quiet by design: a label, a
+   paragraph, a rule above it.
+   ========================================================================== */
+
+.seo-about {
+  margin: 2.5rem 0 0;
+  padding: 1.5rem 0 0;
+  border-top: 1px solid var(--line);
+  /* A comfortable measure: the intro is read, not scanned. */
+  max-width: 68ch;
+}
+
+.seo-about h2 {
+  margin: 0 0 0.6rem;
+  color: var(--text);
+  font-family: var(--font-display);
+  font-size: 0.95rem;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.seo-about p {
+  margin: 0;
+  color: var(--quiet);
+  font-size: 0.9rem;
+  line-height: 1.65;
+}
+
+.home-page .seo-about { margin-top: 2rem; }
+
+@media (max-width: 640px) {
+  .seo-about { margin-top: 2rem; padding-top: 1.25rem; }
+  .seo-about p { font-size: 0.875rem; line-height: 1.6; }
+}
+
 /* Flat accent for active tabs / drawer rows: no gradient, no glow. */
 .tabbar a.is-active,
 .home-page .tabbar a.is-active,

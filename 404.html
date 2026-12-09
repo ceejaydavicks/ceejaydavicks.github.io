@@ -6,6 +6,12 @@
   <meta name="theme-color" content="#050507">
   <meta name="color-scheme" content="dark light">
   <meta name="robots" content="noindex,follow">
+  <!-- An error page is never a result: no canonical, no social card, and it is
+       left out of the sitemap. -->
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="BootyMansion">
+  <meta property="og:title" content="Page not found · BootyMansion">
+  <meta property="og:image" content="https://bootymansion.com/assets/og-logo-v2.png">
   <meta name="rating" content="adult">
   <meta name="RATING" content="RTA-5042-1996-1400-1577-RTA">
   <title>Page not found · BootyMansion</title>
@@ -37,6 +43,20 @@
 <body>
   <script src="/assets/age-gate.js"></script>
   <script src="/assets/preloader.js"></script>
+  <script id="preloader-guard">
+    /* The loader is created when preloader.js runs. On a page whose content is
+       already in the HTML the `load` event can have fired by then, and the
+       loader would sit over a finished page until its 8s failsafe. Hide it
+       immediately in that case. */
+    (function () {
+      var preloader = document.getElementById("preloader");
+      if (!preloader) return;
+      var hide = function () { preloader.classList.add("is-done"); };
+      if (document.readyState === "complete") hide();
+      else window.addEventListener("load", hide, { once: true });
+      window.setTimeout(hide, 8000);
+    })();
+  </script>
   <script defer src="/assets/catalogue.js"></script>
   <script defer src="/assets/site-nav-chat.js"></script>
   <header class="site-header">

@@ -6,6 +6,11 @@
    Telegram link, the Live chat link and the three ad placements. Nothing else
    from the admin panel is ever returned here.
 
+   The page descriptions (the home page introduction and one optional
+   introduction per category) are edited in the same panel and saved through
+   the same PUT, but they are NOT part of the public settings payload: they are
+   rendered into the HTML of the page they belong to.
+
    Cache: revalidated by the browser on every load (ETag → 304 when nothing
    changed), at most 30 seconds in a shared/edge cache, and keyed by the
    database content version on the public site (SETTINGS_CACHE in
@@ -19,9 +24,11 @@ import {
   bumpCatalogueVersion,
   ensureSchema,
   publicSettings,
+  readDescriptions,
   readSettings,
-  writeSettings,
-  writeAdSettings
+  writeAdSettings,
+  writeDescriptions,
+  writeSettings
 } from "../_lib/db.js";
 import { cachedJson, SETTINGS_CACHE } from "../_lib/edge-cache.js";
 import { cleanText, fail, safeHttpUrl } from "../_lib/http.js";
@@ -40,7 +47,11 @@ export async function onRequestGet({ request, env }) {
     if (!(await isAdminRequest({ request, env }))) return fail("Unauthorized", 401);
     await ensureSchema(env);
     const settings = await readSettings(env);
-    return Response.json({ settings }, { headers: { "cache-control": ADMIN_CACHE_CONTROL } });
+    const { siteDescription, categoryDescriptions } = await readDescriptions(env);
+    return Response.json(
+      { settings: { ...settings, siteDescription, categoryDescriptions } },
+      { headers: { "cache-control": ADMIN_CACHE_CONTROL } }
+    );
   }
 
   /* Settings are read on every public page load. Same policy as the feeds
@@ -145,6 +156,40 @@ export async function onRequestPut({ request, env }) {
     }
   }
 
+  /* ---- page descriptions -------------------------------------------------
+     Plain text only. Markup is not stored (the admin panel renders these as
+     text), so a stray < enters the page as &lt; and never as an element. 800
+     characters is roughly 130 words — more than the 60-100 the hint asks for,
+     with room to spare. */
+  const DESCRIPTIONS_MAX = 800;
+  let siteDescription;
+  if ("siteDescription" in body) {
+    siteDescription = cleanText(body.siteDescription, DESCRIPTIONS_MAX);
+    if (typeof body.siteDescription === "string" && body.siteDescription.trim() && !siteDescription) {
+      return fail("The site description could not be read. Use plain text.", 422);
+    }
+  }
+
+  let categoryDescriptions = null;
+  if ("categoryDescriptions" in body) {
+    const input = body.categoryDescriptions;
+    if (input !== null && typeof input !== "object") {
+      return fail("Category descriptions must be an object of name → text.", 422);
+    }
+    categoryDescriptions = {};
+    for (const [rawName, rawText] of Object.entries(input || {})) {
+      const name = String(rawName || "").trim();
+      if (!name) continue;
+      if (typeof rawText !== "string") {
+        return fail(`The description for “${name}” must be text.`, 422);
+      }
+      categoryDescriptions[name] = cleanText(rawText, DESCRIPTIONS_MAX);
+    }
+    if (Object.keys(categoryDescriptions).length > 100) {
+      return fail("Too many category descriptions in one save.", 422);
+    }
+  }
+
   const ads = {};
   const placements = [
     ["popunder", "Popunder"],
@@ -164,7 +209,16 @@ export async function onRequestPut({ request, env }) {
   let settings = await writeSettings(env, patch);
   if (Object.keys(ads).length) settings = await writeAdSettings(env, ads);
 
+  if (siteDescription !== undefined || categoryDescriptions) {
+    await writeDescriptions(env, { siteDescription, categoryDescriptions });
+  }
+
   /* The admin gets the full record back, so every status line can be redrawn
      from what the server actually stored (not from what was typed). */
-  return Response.json({ settings }, { headers: { "cache-control": ADMIN_CACHE_CONTROL } });
+  const { siteDescription: storedSite, categoryDescriptions: storedCategories } =
+    await readDescriptions(env);
+  return Response.json(
+    { settings: { ...settings, siteDescription: storedSite, categoryDescriptions: storedCategories } },
+    { headers: { "cache-control": ADMIN_CACHE_CONTROL } }
+  );
 }

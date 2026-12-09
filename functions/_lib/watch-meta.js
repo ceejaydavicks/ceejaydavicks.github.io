@@ -12,6 +12,7 @@
    ========================================================================== */
 
 import { DEFAULT_BOT_FEED_URL, botFeedUrl } from "./catalogue.js";
+import { watchPath } from "./seo.js";
 
 export const WATCH_LOGO_IMAGE = "/assets/og-logo-v2.png";
 export const SHARE_IMAGE_WIDTH = 1200;
@@ -108,7 +109,10 @@ function ownMp4(row, origin, hosts) {
 /* Reads only the fields a preview needs. Any D1/config problem falls back to
    generic copy and the logo — a bad database must never break the page. */
 export async function watchMeta(env, origin, id) {
-  const canonical = `${origin}/watch/?v=${encodeURIComponent(id)}`;
+  /* The canonical address is the readable one: /watch/<id>-<slug>. It needs the
+     title, so it is set from the row below and only falls back to the id on its
+     own when the row is missing. */
+  let canonical = `${origin}${watchPath(id, "")}`;
   const siteName = "BootyMansion";
   let title = `Watch · ${siteName}`;
   let description = `Watch the latest releases on ${siteName}.`;
@@ -134,6 +138,7 @@ export async function watchMeta(env, origin, id) {
           const videoTitle = cleanText(row.title, 160);
           title = `${videoTitle} · ${siteName}`;
           description = cleanText(row.caption, 300) || `Watch ${videoTitle} on ${siteName}.`;
+          canonical = `${origin}${watchPath(id, videoTitle)}`;
         }
 
         const share = absoluteImageUrl(row.share_image_url, origin);

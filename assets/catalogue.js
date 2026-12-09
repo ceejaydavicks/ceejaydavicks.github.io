@@ -296,8 +296,46 @@
     } catch (error) { /* private mode */ }
   }
 
+  /* The cards the server already wrote into the HTML, as JSON. A page that was
+     rendered by a Function (see _lib/seo-page.js) puts them here, so the first
+     paint can happen before the feed request finishes: a visitor on a slow
+     connection sees real titles and posters immediately instead of a skeleton.
+     They are only ever a first paint — the feed is still fetched and replaces
+     them, so a card can never be out of date or duplicated. */
+  function firstPaintRows() {
+    try {
+      var node = document.getElementById("seo-cards");
+      if (!node) return null;
+      var rows = JSON.parse(node.textContent || "[]");
+      if (!Array.isArray(rows) || !rows.length) return null;
+      return rows.map(function (row) {
+        var id = String(row.id == null ? "" : row.id);
+        var seconds = Number(row.duration_seconds) || 0;
+        return {
+          id: "a" + id,
+          title: String(row.title || ""),
+          slug: "",
+          thumb: String(row.thumbnail_url || ""),
+          hasThumb: Boolean(row.thumbnail_url) &&
+            !String(row.thumbnail_url).endsWith("/embed-placeholder.webp"),
+          duration: String(row.duration || ""),
+          durationSeconds: seconds,
+          orientation: row.orientation === "vertical" ? "vertical" : "horizontal",
+          ratio: row.orientation === "vertical" ? 9 / 16 : 16 / 9,
+          views: String(row.views == null ? "" : row.views),
+          tag: String(row.tag || ""),
+          tags: String(row.tags || ""),
+          creator: String(row.creator || "")
+        };
+      });
+    } catch (error) {
+      return null;
+    }
+  }
+
   window.Catalogue = {
     load: load,
+    firstPaintRows: firstPaintRows,
     settings: settings,
     version: loadVersion,
     detail: detail,
