@@ -34,13 +34,19 @@ const MAX_DETAIL = 300;
    host matches neither alias.                                          */
 
 const CANONICAL_HOST = new URL(CANONICAL_ORIGIN).hostname;
-const ALIAS_SUFFIXES = [".pages.dev"];
+
+/* The exact aliases, never a pattern. The project's own Pages host is an alias;
+   a preview deployment is NOT — it answers with its own build hash
+   (<hash>.boootymansion.pages.dev), and redirecting those to production would
+   make every pull request's preview open the live site. */
+const ALIAS_HOSTS = [
+  `www.${CANONICAL_HOST}`,
+  "boootymansion.pages.dev"
+];
 
 function isAliasHost(hostname) {
   const host = String(hostname || "").toLowerCase();
-  if (!host || host === CANONICAL_HOST) return false;
-  if (host === `www.${CANONICAL_HOST}`) return true;
-  return ALIAS_SUFFIXES.some((suffix) => host.endsWith(suffix));
+  return Boolean(host) && host !== CANONICAL_HOST && ALIAS_HOSTS.includes(host);
 }
 
 function canonicalRedirect(url) {

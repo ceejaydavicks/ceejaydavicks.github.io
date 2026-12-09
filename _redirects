@@ -1,7 +1,11 @@
 # ---- ONE CANONICAL ADDRESS ------------------------------------------------
-# https://bootymansion.com is the site. The www host and the Pages preview host
-# are aliases: they answer with one permanent redirect, keeping path + query.
-# Cloudflare Pages applies these before any Function runs.
+# https://bootymansion.com is the site. The www host and the project's own
+# Pages host are aliases: they answer with one permanent redirect, keeping
+# path and query. Cloudflare Pages applies these before any Function runs.
+#
+# The exact aliases only. A PREVIEW deployment has its own host
+# (<hash>.boootymansion.pages.dev) and must keep answering for itself, or every
+# pull request's preview would open the live site instead of the build.
 https://www.bootymansion.com/*  https://bootymansion.com/:splat  301
 https://boootymansion.pages.dev/*  https://bootymansion.com/:splat  301
 
