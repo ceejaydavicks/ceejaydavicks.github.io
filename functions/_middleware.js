@@ -183,10 +183,17 @@ export async function onRequest(context) {
 
   const isScriptOrStyle = /\.(?:js|mjs|css)$/i.test(path);
 
-  /* The sitemap is a list of addresses, not a page: no robot should index the
-     file itself, and its own one-hour cache policy (set by its Function) is
-     kept as it is. */
-  if (/^\/sitemaps?\/?/.test(path) || path === "/robots.txt") {
+  /* A sitemap is a list of addresses, not a page: no robot should index the
+     file itself. Every sitemap file carries its own one-hour cache policy, set
+     by the Function that builds it, and that policy is kept exactly as it is —
+     this only adds the header.
+       /sitemap.xml                   the index
+       /sitemap-pages.xml
+       /sitemap-videos-<n>.xml
+       /sitemap-video-details-<n>.xml
+     robots.txt is left alone: it is a rule file, and it is read, never indexed,
+     so it needs no robots header of its own. */
+  if (/^\/sitemap(?:-[a-z-]+(?:-\d+)?)?\.xml$/.test(path)) {
     headers.set("x-robots-tag", "noindex");
   }
 
