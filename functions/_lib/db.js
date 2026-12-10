@@ -229,6 +229,65 @@ export async function listPublishedVideos(env) {
   return results || [];
 }
 
+/* ---- the sitemap's own read ---------------------------------------------
+   The sitemap needs every published row with the fields a video entry quotes:
+   the title, the caption (its description), the thumbnail, both source URLs and
+   the length. That is NOT the card payload — cards deliberately carry no
+   caption and no playable URL — and it must not stop at the card feed's
+   2,000-row ceiling.
+
+   The date is used for the ORDER BY only and is never selected, exactly like
+   every other public query on this site: upload dates are hidden on purpose. */
+
+export const SITEMAP_COLUMNS = [
+  "id",
+  "title",
+  "caption",
+  "thumbnail_url",
+  "video_url",
+  "embed_url",
+  "embed_type",
+  "embed_post",
+  "duration_seconds",
+  "duration",
+  "tag",
+  "tags",
+  "orientation"
+].join(", ");
+
+/**
+ * Every published row, newest first, in pages.
+ *
+ * @param {object} env
+ * @param {object} [options]
+ * @param {number} [options.pageSize] rows per query (default 1,000)
+ * @param {number} [options.maxRows]  a hard ceiling so a runaway table can
+ *                                    never pin a worker (default 60,000 —
+ *                                    twelve full sitemap files)
+ * @returns {Promise<{rows: object[], total: number, truncated: boolean}>}
+ */
+export async function listSitemapRows(env, { pageSize = 1000, maxRows = 60000 } = {}) {
+  const count = await env.DB
+    .prepare(`SELECT COUNT(*) AS total FROM videos ${PUBLISHED}`)
+    .first();
+  const total = Number(count && count.total) || 0;
+  const ceiling = Math.min(total, maxRows, 60000);
+
+  const rows = [];
+  for (let offset = 0; offset < ceiling; offset += pageSize) {
+    const { results } = await env.DB
+      .prepare(`SELECT ${SITEMAP_COLUMNS} FROM videos ${PUBLISHED} ${RECENCY_ORDER} LIMIT ? OFFSET ?`)
+      .bind(Math.min(pageSize, ceiling - offset), offset)
+      .all();
+    const page = results || [];
+    rows.push(...page);
+    /* A short page means the table ended early (a delete between queries). */
+    if (page.length < pageSize) break;
+  }
+
+  return { rows, total, truncated: total > rows.length };
+}
+
 /* Only the fields a card actually renders. No caption/description, no play
    URLs (the watch page fetches those from /api/videos/:id), no internal
    source/Telegram bookkeeping. This is the payload that gets edge-cached. */
