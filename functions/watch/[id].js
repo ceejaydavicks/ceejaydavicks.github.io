@@ -12,7 +12,7 @@
 
 import { renderWatchHtml, renderWatchMissingHtml } from "../_lib/seo-page.js";
 import { watchPath, watchTarget } from "../_lib/seo.js";
-import { ensureSchema, getVideo } from "../_lib/db.js";
+import { snapshotVideo } from "../_lib/catalogue-cache.js";
 
 /* A 301 that is never cached by the browser or the edge: a stale permanent
    redirect is how an old deploy keeps serving an old address. */
@@ -44,12 +44,13 @@ async function staticWatchHtml(context) {
 
 async function rowFor(env, id) {
   try {
-    await ensureSchema(env);
-    const row = await getVideo(env, id);
-    if (!row) return null;
-    /* Drafts are returned as they are: the page then says the video is not
+    /* From the shared catalogue snapshot when the video is in it: a watch page
+       then costs ZERO D1 reads instead of a primary-key lookup plus a separate
+       settings read. `snapshotVideo` falls back to one indexed read for a row
+       the snapshot does not carry (a just-uploaded video, inside the TTL).
+       Drafts are returned as they are: the page then says the video is not
        available (and is marked noindex) instead of pretending it plays. */
-    return row;
+    return await snapshotVideo(env, id);
   } catch (error) {
     return null;
   }

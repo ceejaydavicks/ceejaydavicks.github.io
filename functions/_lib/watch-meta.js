@@ -11,7 +11,7 @@
    path — so crawlers can fetch it without cookies, login or the age gate.
    ========================================================================== */
 
-import { DEFAULT_BOT_FEED_URL, botFeedUrl } from "./catalogue.js";
+import { DEFAULT_BOT_FEED_URL, cachedBotFeedUrl } from "./catalogue.js";
 import { watchPath } from "./seo.js";
 
 export const WATCH_LOGO_IMAGE = "/assets/og-logo-v2.png";
@@ -66,8 +66,11 @@ async function ownStorageHosts(env, origin) {
   const hosts = new Set();
   try { hosts.add(new URL(origin).hostname); } catch (error) { /* ignore */ }
   const candidates = [env && env.SITE_URL, env && env.BOT_FEED_URL, DEFAULT_BOT_FEED_URL];
+  /* `botFeedUrl` reads a settings row. It is read once per watch request for a
+     value that changes a handful of times a year, so the cached version is
+     used instead (10-second TTL, cleared by every settings write). */
   try {
-    const configured = await botFeedUrl(env);
+    const configured = await cachedBotFeedUrl(env);
     if (configured) candidates.push(configured);
   } catch (error) { /* a missing DB must not change the tags */ }
   for (const candidate of candidates) {
@@ -108,7 +111,7 @@ function ownMp4(row, origin, hosts) {
 
 /* Reads only the fields a preview needs. Any D1/config problem falls back to
    generic copy and the logo — a bad database must never break the page. */
-export async function watchMeta(env, origin, id) {
+export async function watchMeta(env, origin, id, knownRow) {
   /* The canonical address is the readable one: /watch/<id>-<slug>. It needs the
      title, so it is set from the row below and only falls back to the id on its
      own when the row is missing. */
@@ -124,14 +127,17 @@ export async function watchMeta(env, origin, id) {
 
   try {
     if (env && env.DB) {
-      const row = await env.DB
+      /* The caller usually already has the row (the watch page reads it to
+         build the page). Re-reading it here made every watch request pay for
+         the same primary-key lookup twice; `knownRow` skips the second one. */
+      const row = knownRow || (await env.DB
         .prepare(
           `SELECT title, caption, thumbnail_url, share_image_url, video_url,
                   embed_url, duration, duration_seconds, orientation
            FROM videos WHERE id = ? LIMIT 1`
         )
         .bind(String(id).replace(/[^\w-]/g, "").slice(0, 40))
-        .first();
+        .first());
 
       if (row) {
         if (row.title) {

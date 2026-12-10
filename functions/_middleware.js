@@ -17,6 +17,16 @@ import { injectWatchMeta, watchMeta } from "./_lib/watch-meta.js";
 import { isSearchNoindex } from "./_lib/seo-page.js";
 import { sitemapPathMatch, sitemapResponse } from "./_lib/sitemap.js";
 import {
+  guardFamily,
+  isLimitError,
+  rateLimited,
+  rememberGoodResponse,
+  staleResponse,
+  takeRateLimit
+} from "./_lib/guards.js";
+import { beginBudget, beginMetrics, meteredEnv } from "./_lib/d1-metrics.js";
+import { recordUsage, samplingEnabled } from "./_lib/read-usage.js";
+import {
   deployVersion,
   versionHtml,
   htmlEtag,
@@ -159,6 +169,91 @@ function passThrough(response, headers) {
   });
 }
 
+/* ---- metering helpers ---------------------------------------------------- */
+
+/* Ends a sampler scope and adds its cost to today's ledger. A no-op when
+   sampling is off (meter is null), which is the normal case. */
+async function finishMeter(meter, path, response) {
+  if (!meter) return;
+  let result;
+  try {
+    result = meter.finish();
+  } catch (error) {
+    return;
+  }
+  /* Only successful responses are recorded: a 429 or a 503 did not cost the
+     rows it claims, and counting them would distort the estimate. */
+  if (!response || response.status >= 400) return;
+  try {
+    await recordUsage(response.status ? `${PATH_BUCKET(path)} ${response.status}` : path, {
+      queries: result.queries,
+      rowsRead: result.rowsRead,
+      hits: 1
+    });
+  } catch (error) {
+    /* The ledger is best effort. */
+  }
+}
+
+/* Route shapes, not URLs: /watch/61-x and /watch/62-y are the same cost. */
+/* The visitor's address, as Cloudflare reports it. The value is only ever
+   hashed (inside guards.js) into a one-minute counter key, never stored. */
+async function clientIp(request) {
+  return (
+    request.headers.get("cf-connecting-ip") ||
+    request.headers.get("x-real-ip") ||
+    (request.headers.get("x-forwarded-for") || "").split(",")[0].trim() ||
+    "0.0.0.0"
+  );
+}
+
+function PATH_BUCKET(path) {
+  if (/^\/watch\//.test(path)) return "GET /watch/:id";
+  if (path === "/" || path === "/index.html") return "GET /";
+  if (/^\/sitemap-videos-\d+\.xml$/.test(path)) return "GET /sitemap-videos-N.xml";
+  if (/^\/sitemap-video-details-\d+\.xml$/.test(path)) return "GET /sitemap-video-details-N.xml";
+  if (/^\/api\/videos\/\d+$/.test(path)) return "GET /api/videos/:id";
+  return `GET ${path}`;
+}
+
+/* Reads a small 5xx body to see whether D1 was the cause, without consuming
+   the response the caller may still need. */
+async function peekError(response) {
+  try {
+    if (!response.body) return "";
+    const text = await response.clone().text();
+    return text.slice(0, 400);
+  } catch (error) {
+    return "";
+  }
+}
+
+/* The message a visitor sees when D1 is refusing and nothing is cached. It is
+   deliberately plain, has a retry button that reloads the page, and is
+   noindex: this is not content. */
+function retryPageHtml() {
+  return `<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Busy right now · BootyMansion</title>
+<style>
+  html,body{margin:0;height:100%;background:#050507;color:#f5f5f7;
+    font:16px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}
+  main{max-width:32rem;margin:0 auto;padding:18vh 1.5rem;text-align:center}
+  h1{font-size:1.35rem;margin:0 0 .6rem}
+  p{color:#a1a1aa;margin:0 0 1.5rem}
+  a{display:inline-block;padding:.7rem 1.4rem;border-radius:999px;
+    background:#f5f5f7;color:#0a0a0b;text-decoration:none;font-weight:600}
+</style></head>
+<body><main>
+  <h1>We are busy right now</h1>
+  <p>The site is handling more requests than usual. Nothing is lost — please
+     try again in a moment.</p>
+  <a href="." rel="nofollow">Try again</a>
+</main></body></html>`;
+}
+
 export async function onRequest(context) {
   const url = new URL(context.request.url);
   const path = url.pathname;
@@ -167,6 +262,33 @@ export async function onRequest(context) {
      those rules are the norm; this is the copy for a request that reaches the
      middleware anyway. The other hostnames never get a body. */
   if (isAliasHost(url.hostname)) return canonicalRedirect(url);
+
+  /* ---- RATE LIMIT, THEN METER -------------------------------------------
+
+     The daily rows-read is spent by REQUESTS. Before anything can reach D1,
+     each IP gets a small per-minute budget for the family of route it is
+     asking for (see _lib/guards.js). Over budget: 429 + Retry-After, with no
+     D1 read at all. A request answered from the edge cache still counts — the
+     counter is cheap, and a crawler hammering a cached page is still a crawler.
+
+     The diagnostics sampler is off by default. When the admin turns it on,
+     every request's real rows_read is wrapped and added to a daily ledger;
+     when it is off, `meteredEnv` returns the binding untouched and this costs
+     nothing.
+
+     ------------------------------------------------------------------- */
+  const family = guardFamily(path);
+  if (family) {
+    const decision = await takeRateLimit(await clientIp(context.request), family);
+    if (!decision.allowed) return rateLimited(decision.retryAfter);
+  }
+
+  /* Every guarded request is metered against the two-query budget. Sampling
+     (row counts, written to a ledger) is separate and off by default. */
+  const sampling = family ? await samplingEnabled() : false;
+  const budget = family ? beginBudget() : null;
+  const meter = sampling ? beginMetrics(`${context.request.method} ${path}`) : null;
+  if (family) context = { ...context, env: meteredEnv(context.env) };
 
   /* ONE PLACE BUILD SITEMAPS ----------------------------------------------
 
@@ -205,21 +327,66 @@ export async function onRequest(context) {
     sitemapHeaders.set("x-robots-tag", "noindex");
     /* Never a deploy timestamp in a sitemap response. */
     sitemapHeaders.delete("last-modified");
-    return new Response(sitemap.body, {
+    const finalSitemap = new Response(sitemap.body, {
       status: sitemap.status,
       statusText: sitemap.statusText,
       headers: sitemapHeaders
     });
+    /* A good sitemap is remembered so a later D1 failure has something to
+       serve; a failed one falls back to the last good copy. */
+    if (finalSitemap.status === 200) await rememberGoodResponse(path, finalSitemap);
+    const staleSitemap = finalSitemap.status >= 500 ? await staleResponse(path) : null;
+    const done = staleSitemap || finalSitemap;
+    await finishMeter(meter, path, done);
+    if (budget) budget.finish();
+    return done;
   }
 
+  /* Any response that leaves this middleware closes the budget. Wrapping the
+     rest of the function in a helper keeps that true on every return path. */
   let response;
   try {
     response = await context.next();
+    if (budget) budget.finish();
   } catch (error) {
+    if (budget) budget.finish();
+    /* D1 refused (daily limit, overload). Serve the last good copy of this
+       exact page rather than "Couldn't load videos". Only when there is no
+       copy does the visitor see a retry message — and it says what to do. */
+    if (isLimitError(error)) {
+      const stale = await staleResponse(path);
+      if (stale) {
+        await finishMeter(meter, path, stale);
+        return stale;
+      }
+      const friendly = new Response(retryPageHtml(), {
+        status: 503,
+        headers: {
+          "content-type": "text/html; charset=utf-8",
+          "cache-control": "no-store",
+          "retry-after": "120",
+          "x-robots-tag": "noindex"
+        }
+      });
+      await finishMeter(meter, path, friendly);
+      return friendly;
+    }
     response = errorResponse(context.request, error);
   }
 
-  if (response.status === 204) return response;
+  /* A 5xx that mentions the limit is the same situation, one level down. */
+  if (response.status >= 500 && isLimitError(await peekError(response))) {
+    const stale = await staleResponse(path);
+    if (stale) {
+      await finishMeter(meter, path, stale);
+      return stale;
+    }
+  }
+
+  if (response.status === 204) {
+    await finishMeter(meter, path, response);
+    return response;
+  }
 
   const headers = new Headers(response.headers);
   securityHeaders(headers, path);
@@ -278,11 +445,20 @@ export async function onRequest(context) {
       "cache-control",
       isVersionedAsset(url) ? VERSIONED_CACHE_CONTROL : HTML_CACHE_CONTROL
     );
-    return passThrough(response, headers);
+    const staticAsset = passThrough(response, headers);
+    await finishMeter(meter, path, staticAsset);
+    return staticAsset;
   }
 
   if (!String(headers.get("content-type") || "").includes("text/html")) {
-    return passThrough(response, headers);
+    /* JSON API responses land here. A good one is remembered so a later D1
+       failure can be answered with the last known good body. */
+    const apiResponse = passThrough(response, headers);
+    await finishMeter(meter, path, apiResponse);
+    if (apiResponse.status === 200 && path.startsWith("/api/")) {
+      await rememberGoodResponse(path, apiResponse);
+    }
+    return apiResponse;
   }
 
   /* HTML: revalidate on every request, and ship asset URLs that are unique to
@@ -307,7 +483,9 @@ export async function onRequest(context) {
       }
     }
   } catch (error) {
-    return passThrough(response, headers);
+    const unreadable = passThrough(response, headers);
+    await finishMeter(meter, path, unreadable);
+    return unreadable;
   }
 
   const version = await deployVersion(context.env, url.origin);
@@ -323,12 +501,20 @@ export async function onRequest(context) {
   const etag = htmlEtag(body);
   headers.set("etag", etag);
   if (context.request.headers.get("if-none-match") === etag) {
-    return new Response(null, { status: 304, headers });
+    /* A 304 is the cheapest possible answer: no body, and no D1 read happened
+       to produce it because the HTML came from the page renderer's own cache. */
+    const notModified = new Response(null, { status: 304, headers });
+    await finishMeter(meter, path, notModified);
+    return notModified;
   }
 
-  return new Response(body, {
+  const htmlResponse = new Response(body, {
     status: response.status,
     statusText: response.statusText,
     headers
   });
+  await finishMeter(meter, path, htmlResponse);
+  /* Remember a good page so a D1 limit failure can still serve it. */
+  if (htmlResponse.status === 200) await rememberGoodResponse(path, htmlResponse);
+  return htmlResponse;
 }

@@ -38,8 +38,7 @@ import {
   categoriesOf,
   isShortSeconds,
   readCatalogue,
-  readCategoryDescriptions,
-  readSiteDescription,
+  snapshotDescriptions,
   rowsForCategory,
   rowsForSection,
   SEO_CARD_LIMIT,
@@ -327,8 +326,18 @@ export async function pageMeta(env, url, catalogue = null) {
     rows = section === "home" ? all : rowsForSection(all, section);
   }
 
-  const siteDescription = (await readSiteDescription(env)) || HOME_DESCRIPTION;
-  const descriptions = category ? await readCategoryDescriptions(env) : new Map();
+  /* One snapshot read for both: the site description and every category
+     description. These used to be two separate settings reads per page. */
+  const storedDescriptions = await snapshotDescriptions(env);
+  const siteDescription = storedDescriptions.siteDescription || HOME_DESCRIPTION;
+  const descriptions = category
+    ? new Map(
+        Object.entries(storedDescriptions.categoryDescriptions || {}).map(([name, text]) => [
+          String(name || "").trim().toLowerCase(),
+          text
+        ])
+      )
+    : new Map();
 
   /* The visible intro paragraph: a category's own description, otherwise the
      site description the admin wrote, otherwise one calm sentence. Never an
@@ -370,7 +379,9 @@ export async function pageMeta(env, url, catalogue = null) {
 
 export async function renderListHtml(env, url, html) {
   /* One read of the catalogue per request: the page's cards and its category
-     links come from the same rows. */
+     links come from the same rows. `readCatalogue` is served from the shared
+     snapshot, so this is one edge-cache hit on a warm cache and one D1 read on
+     a cold one — for every visitor and every crawler. */
   const catalogue = await readCatalogue(env, 600);
   const meta = await pageMeta(env, url, catalogue);
   const categories = categoriesOf(catalogue);
@@ -469,7 +480,9 @@ export async function renderWatchMissingHtml(env, url, html, target, row) {
 export async function renderWatchHtml(env, url, html, target, row) {
   const origin = originOf(url);
   const path = watchPath(target.id, row && row.title);
-  const meta = await watchMeta(env, origin, target.id);
+  /* `meta` is built from the row we already have, not from a second primary-key
+     read: the watch page used to fetch the same video twice per request. */
+  const meta = await watchMeta(env, origin, target.id, row);
   const title = row && row.title ? meta.title : `Watch · ${SITE_NAME}`;
   /* Under 155 characters whatever the caption's length: the full caption is on
      the page, the description is the one line a search result shows. */
@@ -494,7 +507,9 @@ export async function renderWatchHtml(env, url, html, target, row) {
     metaLine: metaBits.join('<span class="watch__dot" aria-hidden="true">·</span>')
   });
 
-  /* "More like this": newest-first, without the video itself. */
+  /* "More like this": newest-first, without the video itself. Served from the
+     shared snapshot — 60 rows from D1 on every watch page was a large part of
+     the daily rows-read, and it produced the same list for every visitor. */
   const catalogue = await readCatalogue(env, 60);
   const related = catalogue.filter((item) => String(item.id) !== String(target.id)).slice(0, SEO_CARD_LIMIT);
   out = fillById(out, "related-grid", seoGrid(related, { columns: 4 }));

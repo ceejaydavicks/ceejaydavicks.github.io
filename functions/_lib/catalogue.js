@@ -17,9 +17,8 @@
    ========================================================================== */
 
 import {
-  findVideoBySource,
+  knownSourceIds,
   insertVideo,
-  isSourceDeleted,
   readRawSetting,
   writeRawSetting
 } from "./db.js";
@@ -31,7 +30,13 @@ import { formatDurationSeconds } from "./validate.js";
 export const DEFAULT_BOT_FEED_URL = "https://bootymansionbot.prosperj392.workers.dev/api/videos";
 
 const SYNC_KEY = "bot_sync_at";
-const SYNC_INTERVAL_MS = 60 * 1000;
+/* Ten minutes, not one minute. The mirror is started from page loads, so a
+   one-minute throttle meant a feed fetch (plus a `settings` read to check the
+   stamp) on nearly every request burst, all day. Ten minutes still brings a
+   new bot video in well inside the "about a minute" requirement for the site's
+   OWN writes (which bump the version directly), and the admin panel and the
+   bot webhook create rows immediately rather than waiting for a sync. */
+const SYNC_INTERVAL_MS = 10 * 60 * 1000;
 const FETCH_TIMEOUT_MS = 6000;
 
 /* Shown when an embed link has no thumbnail of its own: a dark card with the
@@ -43,6 +48,28 @@ export async function botFeedUrl(env) {
   if (stored === "off") return "";
   if (stored) return stored;
   return env.BOT_FEED_URL || DEFAULT_BOT_FEED_URL;
+}
+
+/* The same value, memoised per isolate and per edge node for ten seconds.
+
+   `botFeedUrl` is called by the watch page (to decide which hosts count as
+   "our own storage") and by the mirror. It is one settings row, but it ran on
+   every watch request for a value that is set once in the admin panel. */
+let botFeedMemo = { value: "", at: 0 };
+const BOT_FEED_TTL_MS = 10_000;
+
+export async function cachedBotFeedUrl(env) {
+  if (botFeedMemo.at && Date.now() - botFeedMemo.at < BOT_FEED_TTL_MS) {
+    return botFeedMemo.value;
+  }
+  const value = await botFeedUrl(env);
+  botFeedMemo = { value, at: Date.now() };
+  return value;
+}
+
+/** Clears the memo (called when the admin saves the feed URL). */
+export function forgetBotFeedUrl() {
+  botFeedMemo = { value: "", at: 0 };
 }
 
 /* Mirrors the bot's catalogue into `videos`.
@@ -80,11 +107,16 @@ export async function syncBotCatalogue(env, { force = false } = {}) {
   const rows = Array.isArray(payload && payload.videos) ? payload.videos : [];
   let added = 0;
 
+  /* ONE read of what is already mirrored and what was deleted on purpose,
+     instead of two queries per remote row. A 400-row feed went from ~800 D1
+     queries per sync to one batch. */
+  const known = await knownSourceIds(env, "bot");
+
   for (const row of rows) {
     const sourceId = cleanText(row && row.id, 80);
     if (!sourceId) continue;
-    if (await isSourceDeleted(env, "bot", sourceId)) continue;
-    if (await findVideoBySource(env, "bot", sourceId)) continue;
+    if (known.deleted.has(sourceId)) continue;
+    if (known.existing.has(sourceId)) continue;
 
     const stream = safeHttpUrl(row.streamUrl);
     if (!stream) continue;
@@ -119,6 +151,7 @@ export async function syncBotCatalogue(env, { force = false } = {}) {
       created_at: botCreatedAt(row.createdAt)
     });
 
+    known.existing.add(sourceId);
     added += 1;
   }
 

@@ -49,7 +49,8 @@
 import { CANONICAL_ORIGIN, watchPath } from "./seo.js";
 import { categoriesOf } from "./seo-data.js";
 import { DEFAULT_BOT_FEED_URL, botFeedUrl } from "./catalogue.js";
-import { ensureSchema, listSitemapRows, readCatalogueVersion } from "./db.js";
+import { readCatalogueSnapshot } from "./catalogue-cache.js";
+import { memoizedCatalogueVersion } from "./db.js";
 import { cacheApi } from "./edge-cache.js";
 import { safeAssetUrl, safeHttpUrl } from "./http.js";
 
@@ -304,20 +305,29 @@ export function videoEntry(row, origin, hosts) {
 
 /** The set of hosts that count as our own storage: this site, plus every host
  *  the bot feed is served from (the env var AND the value saved in settings,
- *  which is where the admin panel writes it). */
-async function ownHosts(env, origin) {
+ *  which is where the admin panel writes it).
+ *
+ *  `feed` is the value from the catalogue snapshot, which was already read. It
+ *  is passed in so this does not cost a separate `SELECT ... WHERE key =
+ *  'bot_feed_url'` on every sitemap fetch — that one read was the sitemap's
+ *  third statement. */
+async function ownHosts(env, origin, feed = "", feedKnown = false) {
   const hosts = new Set([new URL(CANONICAL_ORIGIN).hostname, "www.bootymansion.com"]);
   try {
     hosts.add(new URL(origin).hostname);
   } catch (error) {
     /* Not a URL — the canonical host stands. */
   }
-  const candidates = [env && env.SITE_URL, env && env.BOT_FEED_URL, DEFAULT_BOT_FEED_URL];
-  try {
-    candidates.push(await botFeedUrl(env));
-  } catch (error) {
-    /* A missing DB must not change the allowlist. */
-  }
+  /* `feed` is the stored value: "" means unset, "off" means deliberately
+     disabled, anything else is the URL. When the snapshot told us which it is,
+     the default has to be resolved here rather than with another read. */
+  const stored = feedKnown ? feed : null;
+  const resolvedFeed = stored === null
+    ? await botFeedUrl(env).catch(() => DEFAULT_BOT_FEED_URL)
+    : stored === "off"
+      ? ""
+      : stored || env.BOT_FEED_URL || DEFAULT_BOT_FEED_URL;
+  const candidates = [env && env.SITE_URL, env && env.BOT_FEED_URL, DEFAULT_BOT_FEED_URL, resolvedFeed];
   for (const candidate of candidates) {
     try {
       if (candidate) hosts.add(new URL(candidate).hostname.toLowerCase());
@@ -343,13 +353,29 @@ export async function readSitemapData(env, origin) {
   let catalogueTotal = 0;
   let truncated = false;
   let readError = "";
+  let snapshotVersion = 0;
+  let snapshotSettings = {};
 
   try {
-    await ensureSchema(env);
-    const result = await listSitemapRows(env);
-    rows = Array.isArray(result.rows) ? result.rows : [];
-    catalogueTotal = Number(result.total) || rows.length;
-    truncated = Boolean(result.truncated);
+    /* FROM THE SHARED SNAPSHOT, not from a fresh read of the videos table.
+
+       This used to run `SELECT COUNT(*)` (one row per video in the table) plus
+       a paged read of every published row, on every sitemap fetch — and a
+       crawler fetches the index plus four child files, repeatedly, all day.
+       The snapshot already holds every published row with the fields a video
+       entry needs, so a sitemap warms the same cache the pages use and costs
+       nothing after the first fetch. */
+    const snapshot = await readCatalogueSnapshot(env, { withSettings: false });
+    snapshotVersion = Number(snapshot.version) || 0;
+    snapshotSettings = (snapshot && snapshot.settings) || {};
+    rows = Array.isArray(snapshot.rows) ? snapshot.rows : [];
+    catalogueTotal = Number(snapshot.total) || rows.length;
+    truncated = Boolean(snapshot.truncated) || snapshot.stale === true;
+    readError = snapshot.stale ? "" : readError;
+    if (!rows.length && snapshot.total > 0) {
+      truncated = true;
+      readError = "the catalogue snapshot was empty";
+    }
   } catch (error) {
     /* A database that cannot be read must not publish a sitemap: the caller
        turns this into a 503 so a crawler keeps the last good copy instead of
@@ -358,15 +384,17 @@ export async function readSitemapData(env, origin) {
     readError = String((error && error.message) || "catalogue read failed");
   }
 
-  let version = 0;
-  try {
-    version = await readCatalogueVersion(env);
-  } catch (error) {
-    /* Without a version the cache is still bounded by its one-hour lifetime. */
-    version = 0;
-  }
+  /* The version is the cache key. It comes from the snapshot that was just
+     read, so this costs nothing extra: asking D1 for it separately was the
+     sitemap's third statement. */
+  const version = Number(snapshotVersion) || 0;
 
-  const hosts = await ownHosts(env, origin);
+  const hosts = await ownHosts(
+    env,
+    origin,
+    snapshotSettings.botFeedUrl || "",
+    snapshotSettings != null && snapshotSettings.botFeedUrl !== undefined
+  );
   const entries = [];
   const skipped = [];
   for (const row of rows) {
@@ -489,6 +517,37 @@ function xmlResponse(xml) {
       "x-robots-tag": "noindex"
     }
   });
+}
+
+/**
+ * The cached XML for this request's path, if there is one.
+ *
+ * `env` is only used when the isolate has no version in memory yet; the local
+ * module counter avoids a D1 read for the version on every sitemap fetch.
+ * Returns null (never throws) when the cache is missing, empty or unreadable.
+ */
+async function cachedSitemap(env, request, versionHint) {
+  const cache = cacheApi();
+  if (!cache) return null;
+  const version = Number(versionHint) || memoizedCatalogueVersion();
+  if (!version) return null;
+  let key;
+  try {
+    const path = new URL(request.url).pathname;
+    key = new Request(
+      `${CANONICAL_ORIGIN}/__sitemap/${SITEMAP_CACHE_NAMESPACE}/${version}${path}`,
+      { method: "GET" }
+    );
+    const hit = await cache.match(key);
+    if (!hit) return null;
+    /* Only a body with a <loc> in it is ever stored, but check anyway: an
+       empty sitemap must never be answered as if it were a good one. */
+    const text = await hit.clone().text();
+    if (!/<loc>/.test(text)) return null;
+    return hit;
+  } catch (error) {
+    return null;
+  }
 }
 
 /* ---- caching -------------------------------------------------------------
@@ -622,6 +681,16 @@ export async function sitemapResponse(request, env, route) {
   } catch (error) {
     origin = CANONICAL_ORIGIN;
   }
+
+  /* THE CACHE IS CHECKED FIRST.
+
+     This used to read the catalogue, then build the XML, and only then look in
+     the edge cache — so a cached sitemap still cost the full catalogue read on
+     every fetch, which is the opposite of what a cache is for. The version that
+     keys the cache is the only thing needed to look it up, and it comes from
+     the edge copy of the version itself (no D1 read once cached). */
+  const cached = await cachedSitemap(env, request, 0);
+  if (cached) return cached;
 
   let data;
   try {
