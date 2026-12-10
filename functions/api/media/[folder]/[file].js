@@ -113,16 +113,48 @@ export async function onRequestGet({ request, params, env }) {
   // Traversal is refused for every path, including the D1-backed one.
   if (!key || key.includes("..") || key.includes("\\")) return fail("Not found", 404);
 
-  /* Small images captured in the admin when the optional R2 binding is absent
-     live in D1. They are still served from this same public /api/media/ URL. */
+  /* Objects stored under a bare content hash live in D1 when the optional R2
+     binding is absent: /api/media/local/<hash>.
+
+     This route is what real rows point at. A saved thumbnail is stored as
+     `/api/media/local/c02066186798380b85d7` — no extension — and a video
+     uploaded in the admin the same way. So "local/<hash>" is looked up in BOTH
+     stores: D1 first (it is the deployment without R2), then R2 (`thumbs/<hash>`
+     or `videos/<hash>`, which is where storeImage() puts the same id when the
+     binding exists). Missing this second lookup is why such a URL used to
+     answer 404/500 while the file was sitting in the bucket, and a thumbnail
+     Google cannot fetch is a video it will not index. */
   if (folder === "local") {
     const id = String(file || "").replace(/\.[a-z0-9]{2,5}$/i, "");
-    const image = /^[0-9a-f]{8,40}$/i.test(id) ? await loadLocalImage(env, id) : null;
-    if (!image) return fail("Not found", 404);
-    return new Response(image.bytes, {
-      status: 200,
-      headers: publicHeaders(image.contentType, image.size, `"local-${id}"`)
-    });
+    if (!/^[0-9a-f]{8,40}$/i.test(id)) return fail("Not found", 404);
+
+    const image = await loadLocalImage(env, id);
+    if (image) {
+      return new Response(image.bytes, {
+        status: 200,
+        headers: publicHeaders(image.contentType, image.size, `"local-${id}"`)
+      });
+    }
+
+    if (env.MEDIA) {
+      for (const prefix of ["thumbs", "videos", "share"]) {
+        const key = `${prefix}/${id}`;
+        const meta = await env.MEDIA.head(key);
+        if (!meta) continue;
+        const object = await env.MEDIA.get(key);
+        if (!object) continue;
+        return new Response(object.body, {
+          status: 200,
+          headers: publicHeaders(
+            contentTypeFor(key, meta.httpMetadata?.contentType),
+            Number(meta.size) || 0,
+            meta.httpEtag
+          )
+        });
+      }
+    }
+
+    return fail("Not found", 404);
   }
 
   if (!env.MEDIA) return fail("R2 bucket is not configured (binding MEDIA).", 503);

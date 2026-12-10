@@ -1,14 +1,16 @@
 /* GET /api/sitemap-report — what the sitemaps contain, and what they left out.
    ----------------------------------------------------------------------------
-   Counts, the exact URLs to submit in Search Console, and one line per video the
-   sitemaps skipped with the reason. This exists so "is every video in there?"
-   is answerable without downloading and counting five XML files.
+   Counts, the exact URLs to submit in Search Console, and one line per video
+   the DETAILS sitemap skipped with the reason. This exists so "is every video
+   in there, and if not, why?" is answerable without downloading and counting
+   several XML files.
 
-   Admin only, never cached: the report lists titles of rows that are NOT
-   published (a skip may name an unpublished video), so it must not be public.
+   Admin only, never cached. The report lists ids and titles of rows that are
+   not in the details file, so it is not public. The sitemaps themselves are
+   public and need no login — they are what a crawler reads.
 
-   The sitemaps themselves are public and need no login — they are what a
-   crawler reads. Only this summary is fenced. */
+   Nothing is cached anywhere in this path: it always reads the database, so it
+   is the one view that can be trusted immediately after an upload. */
 import { isAdminRequest } from "../_lib/auth.js";
 import { fail } from "../_lib/http.js";
 import { sitemapReport } from "../_lib/sitemap.js";

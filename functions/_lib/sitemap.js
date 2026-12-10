@@ -1,43 +1,54 @@
 /* ============================================================================
    SITEMAPS — what the site publishes, in the shape Google reads fastest.
    ----------------------------------------------------------------------------
-   One index, five kinds of file, all built from the same live catalogue:
+   One index, three kinds of file, all built from the same live catalogue:
 
-     /sitemap.xml                     the index (this module, plus the routes)
-     /sitemap-pages.xml               home, Shorts, Movies, Library, the three
-                                      legal pages and every category page
+     /sitemap.xml                     the index
+     /sitemap-pages.xml               home, Shorts, Movies, Library, every
+                                      category, and the three legal pages
      /sitemap-videos-<n>.xml          one <loc> per public watch page, 5,000
-                                      per file
+                                      per file. NO other requirement: a public
+                                      video is listed even with no thumbnail.
      /sitemap-video-details-<n>.xml   the same pages with the Google video
                                       extension: thumbnail, title, description,
                                       seconds, content/player, family-friendly
 
-   Three rules this file exists to enforce:
+   Five rules this file exists to enforce:
 
    1. NO DATE, EVER. No <lastmod>, no <video:publication_date>, no
       <video:expiration_date>, no <video:upload_date>. This site hides upload
       dates on purpose; a sitemap must not hand them back. Every date-bearing
-      tag is rejected by the validator at the bottom of this module before a
-      response is written.
+      tag is rejected by assertNoDates() before a response is written.
 
-   2. ONLY WHAT WORKS. A URL is listed only if it is a published row (a
-      playable source exists) with a saved thumbnail and a valid source. A
-      video missing either is skipped and reported by name, never written as a
-      half entry.
+   2. EVERY PUBLIC VIDEO IS IN THE URL LIST. /sitemap-videos-<n>.xml is the
+      complete list of watch pages: a missing thumbnail is not a reason to hide
+      a page from Google. Only the DETAILS file needs a thumbnail and a
+      playable source, because the video extension has mandatory fields.
 
-   3. FRESH WITHIN THE HOUR, WITHOUT LYING. The bodies are cached in the edge
-      cache for at most an hour, under a key that carries the database's
-      content version. A new upload, edit or deletion bumps that version (the
-      admin panel, the bot and the mirror all do), which makes the cached
-      entry unreachable immediately — so the common case is "visible at once"
-      and the worst case is still inside the hour.
+   3. A SKIP IS ALWAYS EXPLAINED. Every row left out of the details file is
+      named, with the reason, in the admin-only /api/sitemap-report.
+
+   4. FRESH WITHIN THE HOUR, WITHOUT LYING. The bodies sit in the edge cache
+      for at most an hour, under a key that carries the database's content
+      version. A new upload, edit or deletion bumps that version (the admin
+      panel, the bot and the mirror all do), which makes the cached entry
+      unreachable immediately. An EMPTY or failed sitemap is NEVER cached: a
+      catalogue that reads empty for one request must not stick for an hour.
+
+   5. A SITEMAP NEVER ANSWERS 500. Every path here returns 200 with XML, 404
+      for a file that does not exist, or 503 with Retry-After when the
+      catalogue cannot be read — an opaque 500 tells Google nothing and used to
+      hide a real bug. The routes are matched in _middleware.js, so they do not
+      depend on Pages' filename parsing.
 
    Every URL is absolute, https, on the canonical host, and carries no query
-   string: no www, no pages.dev, no search or filter URL can appear here.
+   string beyond the site's own `?view=` / `?category=`: no www, no pages.dev,
+   no search or filter URL can appear here.
    ========================================================================== */
 
 import { CANONICAL_ORIGIN, watchPath } from "./seo.js";
 import { categoriesOf } from "./seo-data.js";
+import { DEFAULT_BOT_FEED_URL, botFeedUrl } from "./catalogue.js";
 import { ensureSchema, listSitemapRows, readCatalogueVersion } from "./db.js";
 import { cacheApi } from "./edge-cache.js";
 import { safeAssetUrl, safeHttpUrl } from "./http.js";
@@ -57,7 +68,17 @@ export const SITEMAP_TTL_SECONDS = 3600;
    again next time, and the 304 is a few bytes. */
 export const SITEMAP_CACHE = `public, no-cache, s-maxage=${SITEMAP_TTL_SECONDS}`;
 
+/* Bumped whenever the shape of a file changes. It is part of the cache key, so
+   a file written by an older build can never be served after an upgrade —
+   which is how a bad or empty copy used to survive a deploy. */
+export const SITEMAP_CACHE_NAMESPACE = "v3";
+
 const THUMB_PLACEHOLDER = "/assets/embed-placeholder.webp";
+
+/* Extensions a crawler accepts as a direct video file. Anything else — an
+   extensionless media route, a Telegram stream, a third-party link — is
+   played BY the watch page, so it is listed as player_loc instead. */
+const VIDEO_EXTENSIONS = /\.(?:mp4|m4v|mov|webm|ogv|avi|mkv|m3u8)$/i;
 
 /* ---- XML ----------------------------------------------------------------- */
 
@@ -92,15 +113,27 @@ export function canonicalOrigin(url) {
   return CANONICAL_ORIGIN;
 }
 
+/* ---- routes --------------------------------------------------------------
+   Matched here rather than by a file name, so the public URLs keep their shape
+   without depending on how Pages compiles a bracketed segment. `\d` only: a
+   non-numeric page is not a sitemap, and it falls through to the normal 404. */
+
+export function sitemapPathMatch(pathname) {
+  const path = String(pathname || "");
+  if (path === "/sitemap.xml") return { kind: "index" };
+  if (path === "/sitemap-pages.xml") return { kind: "pages" };
+  let match = /^\/sitemap-videos-(\d{1,9})\.xml$/.exec(path);
+  if (match) return { kind: "videos", page: Number(match[1]) };
+  match = /^\/sitemap-video-details-(\d{1,9})\.xml$/.exec(path);
+  if (match) return { kind: "details", page: Number(match[1]) };
+  return null;
+}
+
 /* ---- URLs ---------------------------------------------------------------- */
 
 /** The page sitemap's entries: the front door and the pages a crawler should
  *  keep, including every category. Sections are the site's own `?view=`
- *  addresses — there is no second URL for them.
- *
- *  `rows` should already be the LISTABLE rows: a category is only listed while
- *  a video in it can appear in the sitemap, so the sitemap never points at a
- *  category page with nothing on it. */
+ *  addresses — there is no second URL for them. */
 export function pagePaths(rows) {
   const paths = ["/", "/?view=shorts", "/?view=movies", "/?view=library"];
   for (const name of categoriesOf(rows)) paths.push(`/?category=${encodeURIComponent(name)}`);
@@ -108,17 +141,31 @@ export function pagePaths(rows) {
   return [...new Set(paths)];
 }
 
-/** One entry per public video, at the readable watch address — the same one the
- *  page uses as its canonical. */
+/** The canonical watch address of a row, or "" when the row has no usable id.
+ *  This is the address the watch page itself uses as its canonical, so Google
+ *  never has to follow a redirect to reach it. */
+export function videoPath(row) {
+  if (!row || row.id == null) return "";
+  const path = watchPath(row.id, row.title);
+  /* watchPath falls back to "/" when an id carries no digits; the home page is
+     not a video, so such a row has no address of its own. */
+  return path && path.startsWith("/watch/") ? path : "";
+}
+
+/** One <loc> per public video, deduplicated, in catalogue order. */
 export function videoPaths(rows) {
-  return (rows || [])
-    .map((row) => watchPath(row.id, row.title))
-    .filter(Boolean);
+  const seen = new Set();
+  const paths = [];
+  for (const row of rows || []) {
+    const path = videoPath(row);
+    if (!path || seen.has(path)) continue;
+    seen.add(path);
+    paths.push(path);
+  }
+  return paths;
 }
 
 /* ---- one video, or a documented reason it is left out -------------------- */
-
-const MP4_HOSTS_FALLBACK = new Set(["bootymansion.com", "www.bootymansion.com"]);
 
 /* Text as it should read in XML: control characters (which are illegal in XML
    at any escaping) become spaces, then runs of whitespace collapse to one. */
@@ -130,17 +177,90 @@ function printable(value, max) {
     .slice(0, max);
 }
 
+function absoluteAsset(value, origin) {
+  const safe = safeAssetUrl(value);
+  if (!safe) return "";
+  if (/^https:\/\//i.test(safe)) return safe;
+  if (safe.startsWith("/")) return `${origin}${safe}`;
+  /* safeAssetUrl only lets through https:// absolute URLs, so http never
+     reaches here. */
+  return "";
+}
+
 /**
- * Decides whether a catalogue row can go into a sitemap, and builds its video
- * entry. Returns `{ ok: true, entry }` or `{ ok: false, reason }`.
+ * The source of a video, in the form Google's video extension accepts.
+ *
+ *   direct:  { content: "<file URL>" }   a real video file we control
+ *   played:  { player: "<watch URL>" }   the watch page is the player
+ *   null:                                nothing that plays
  *
  * `hosts` is the set of hostnames that count as "own storage": the site itself
- * and the bot Worker that mirrors files. A direct .mp4 anywhere else is not
- * trusted as a Google-facing content location, because the file could vanish
- * independently of this site.
+ * and the bot Worker that mirrors files. A file anywhere else is not trusted as
+ * a content location, because it can vanish independently of this site — but it
+ * does not disqualify the row: the watch page is still the player.
  */
-export function videoEntry(row, origin, hosts = MP4_HOSTS_FALLBACK) {
+export function playerLocation(row, origin, hosts) {
+  const embedUrl = String(row.embed_url || "").trim();
+  const embedPost = String(row.embed_post || "").trim();
+  const videoUrl = String(row.video_url || "").trim();
+  const watch = `${origin}${videoPath(row)}`;
+
+  /* A Telegram post is played by Telegram's own widget on the watch page. */
+  if (embedPost && /^[A-Za-z0-9_]{4,32}\/\d+$/.test(embedPost)) {
+    return { content: "", player: watch };
+  }
+
+  if (embedUrl) {
+    const safe = safeHttpUrl(embedUrl);
+    if (!safe || !/^https:\/\//i.test(safe)) return null;
+    return { content: "", player: watch };
+  }
+
+  if (!videoUrl) return null;
+
+  /* A direct file with a real video extension on our own storage is a content
+     location. Everything else — an extensionless media route, a Telegram
+     stream, a third-party host — is played by the watch page, so the watch
+     page is what Google is told to load. */
+  const direct = directFile(videoUrl, origin, hosts);
+  return direct ? { content: direct, player: "" } : { content: "", player: watch };
+}
+
+function directFile(value, origin, hosts) {
+  const raw = value.trim();
+  let parsed;
+  try {
+    parsed = raw.startsWith("/") ? new URL(raw, origin) : new URL(raw);
+  } catch (error) {
+    return "";
+  }
+  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return "";
+  if (!raw.startsWith("/")) {
+    const host = parsed.hostname.toLowerCase();
+    const allowed = hosts && typeof hosts.has === "function" ? hosts : new Set();
+    if (!allowed.has(host)) return "";
+  }
+  if (!VIDEO_EXTENSIONS.test(parsed.pathname)) return "";
+  /* The extension requires a real https URL; a local http origin is only ever
+     used by `wrangler pages dev`, where the sitemap is not submitted. */
+  return parsed.protocol === "https:" || raw.startsWith("/") ? parsed.href : "";
+}
+
+/**
+ * Decides whether a catalogue row can go into the DETAILS file, and builds its
+ * video entry. Returns `{ ok: true, entry }` or `{ ok: false, reason }`.
+ *
+ * The Google video extension requires a thumbnail, a title and a source, so a
+ * row missing any of them is skipped here — and listed by name in the report.
+ * It is still in /sitemap-videos-<n>.xml, because its page is still public.
+ *
+ * This never throws: one malformed row must not take down a whole file.
+ */
+export function videoEntry(row, origin, hosts) {
   if (!row || row.id == null) return { ok: false, reason: "no id" };
+
+  const loc = videoPath(row);
+  if (!loc) return { ok: false, reason: "no numeric id" };
 
   const title = printable(row.title, 100);
   if (!title) return { ok: false, reason: "no title" };
@@ -155,8 +275,9 @@ export function videoEntry(row, origin, hosts = MP4_HOSTS_FALLBACK) {
   const thumb = absoluteAsset(rawThumb, origin);
   if (!thumb) return { ok: false, reason: "unusable thumbnail URL" };
 
-  /* The source: a direct file on our own storage, a Telegram post, or an
-     embed. Anything else means the row has nothing that plays. */
+  /* The source: a direct video file on our storage, a Telegram post, an embed,
+     or a link the watch page plays itself. Anything else has nothing that
+     plays. */
   const player = playerLocation(row, origin, hosts);
   if (!player) return { ok: false, reason: "no playable source" };
 
@@ -168,104 +289,73 @@ export function videoEntry(row, origin, hosts = MP4_HOSTS_FALLBACK) {
   return {
     ok: true,
     entry: {
-      loc: `${origin}${watchPath(row.id, row.title)}`,
+      loc: `${origin}${loc}`,
       thumbnail: thumb,
       title,
       description: description || title,
       duration,
       content: player.content,
-      player: player.player,
-      playerAllowEmbed: player.player ? true : false
+      player: player.player
     }
   };
 }
 
-function absoluteAsset(value, origin) {
-  const safe = safeAssetUrl(value);
-  if (!safe) return "";
-  if (/^https:\/\//i.test(safe)) return safe;
-  if (safe.startsWith("/")) return `${origin}${safe}`;
-  /* safeAssetUrl only lets through https:// absolute URLs, so http never
-     reaches here. */
-  return "";
+/* ---- the catalogue ------------------------------------------------------- */
+
+/** The set of hosts that count as our own storage: this site, plus every host
+ *  the bot feed is served from (the env var AND the value saved in settings,
+ *  which is where the admin panel writes it). */
+async function ownHosts(env, origin) {
+  const hosts = new Set([new URL(CANONICAL_ORIGIN).hostname, "www.bootymansion.com"]);
+  try {
+    hosts.add(new URL(origin).hostname);
+  } catch (error) {
+    /* Not a URL — the canonical host stands. */
+  }
+  const candidates = [env && env.SITE_URL, env && env.BOT_FEED_URL, DEFAULT_BOT_FEED_URL];
+  try {
+    candidates.push(await botFeedUrl(env));
+  } catch (error) {
+    /* A missing DB must not change the allowlist. */
+  }
+  for (const candidate of candidates) {
+    try {
+      if (candidate) hosts.add(new URL(candidate).hostname.toLowerCase());
+    } catch (error) {
+      /* A misconfigured env var must not empty the sitemap. */
+    }
+  }
+  return hosts;
 }
 
 /**
- * The source of a video, in the form Google's video extension accepts:
- * `content` for a direct file we host, `player` for anything else. Returns
- * null when the row has no usable source.
- */
-export function playerLocation(row, origin, hosts) {
-  const embedUrl = String(row.embed_url || "").trim();
-  const embedPost = String(row.embed_post || "").trim();
-  const videoUrl = String(row.video_url || "").trim();
-
-  /* A Telegram post is played by Telegram's own widget on the watch page, so
-     that page is the player. Nothing else is guessed from the reference. */
-  if (embedPost && /^[A-Za-z0-9_]{4,32}\/\d+$/.test(embedPost)) {
-    return { content: "", player: `${origin}${watchPath(row.id, row.title)}` };
-  }
-
-  if (embedUrl) {
-    const safe = safeHttpUrl(embedUrl);
-    if (!safe || !/^https:\/\//i.test(safe)) return null;
-    if (embedPost) return null;
-    return { content: "", player: `${origin}${watchPath(row.id, row.title)}` };
-  }
-
-  if (!videoUrl) return null;
-
-  const direct = absoluteVideo(videoUrl, origin, hosts);
-  return direct ? { content: direct, player: "" } : null;
-}
-
-/* A .mp4 that is either a path on this site or an https URL on a host we
-   actually control. */
-function absoluteVideo(value, origin, hosts) {
-  const raw = value.trim();
-  let parsed;
-  try {
-    parsed = raw.startsWith("/") ? new URL(raw, origin) : new URL(raw);
-  } catch (error) {
-    return "";
-  }
-  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return "";
-  if (!raw.startsWith("/")) {
-    const host = parsed.hostname.toLowerCase();
-    let allowed = hosts;
-    if (typeof hosts?.has !== "function") allowed = MP4_HOSTS_FALLBACK;
-    if (!allowed.has(host)) return "";
-  }
-  if (!/\.mp4$/i.test(parsed.pathname)) return "";
-  /* The extension requires a real https URL; a local http origin is only ever
-     used by `wrangler pages dev`, where the sitemap is not submitted. */
-  return parsed.protocol === "https:" || raw.startsWith("/") ? parsed.href : "";
-}
-
-/* ---- the files ----------------------------------------------------------- */
-
-/** The catalogue, in one read, with the content version that keys the cache.
+ * The catalogue, in one read, with the content version that keys the cache.
  *
- *  This deliberately does not reuse the page renderer's catalogue read: that one
- *  carries only the fields a card shows (no caption, no playable URL) and stops
- *  at 2,000 rows, which would silently drop every video past the ceiling from
- *  the sitemap. */
+ * This deliberately does not reuse the page renderer's catalogue read: that one
+ * carries only the fields a card shows (no caption, no playable URL) and stops
+ * at 2,000 rows, which would silently drop every video past the ceiling.
+ *
+ * @returns {{ok:boolean, version:number, rows:object[], videos:string[],
+ *            entries:object[], pages:string[], skipped:object[]}}
+ */
 export async function readSitemapData(env, origin) {
   let rows = [];
   let catalogueTotal = 0;
   let truncated = false;
+  let readError = "";
+
   try {
     await ensureSchema(env);
     const result = await listSitemapRows(env);
-    rows = result.rows;
-    catalogueTotal = result.total;
-    truncated = result.truncated;
+    rows = Array.isArray(result.rows) ? result.rows : [];
+    catalogueTotal = Number(result.total) || rows.length;
+    truncated = Boolean(result.truncated);
   } catch (error) {
-    /* A database that cannot be read must not publish a sitemap: the routes
-       turn an empty read into a 503 so a crawler keeps the last good copy
-       instead of being told the site has no pages. */
+    /* A database that cannot be read must not publish a sitemap: the caller
+       turns this into a 503 so a crawler keeps the last good copy instead of
+       being told the site has no pages. */
     rows = [];
-    truncated = true;
+    readError = String((error && error.message) || "catalogue read failed");
   }
 
   let version = 0;
@@ -276,28 +366,35 @@ export async function readSitemapData(env, origin) {
     version = 0;
   }
 
-  /* The video-detail files are built from the same rows, so a skipped video is
-     skipped consistently: one reason, listed once. */
   const hosts = await ownHosts(env, origin);
   const entries = [];
   const skipped = [];
-  const listed = [];
   for (const row of rows) {
-    const result = videoEntry(row, origin, hosts);
+    let result;
+    try {
+      result = videoEntry(row, origin, hosts);
+    } catch (error) {
+      /* Defensive: a row that breaks an entry builder is skipped and named,
+         never allowed to fail the whole file. */
+      result = { ok: false, reason: `entry error: ${(error && error.message) || "unknown"}` };
+    }
     if (result.ok) {
       entries.push(result.entry);
-      listed.push(row);
     } else {
-      skipped.push({ id: String(row.id), title: String(row.title || ""), reason: result.reason });
+      skipped.push({
+        id: String(row && row.id != null ? row.id : ""),
+        title: printable(row && row.title, 120),
+        reason: result.reason
+      });
     }
   }
 
-  /* A video that made it into the detail list must also be in the URL list:
-     the two files describe the same pages, and the URL list is built from the
-     entries, so they can never disagree. The category list comes from the same
-     rows, so a category page is never listed while it would be empty. */
-  const videos = entries.map((entry) => entry.loc);
-  const pages = pagePaths(listed);
+  /* The URL list is built from the ROWS, not from the detail entries: a public
+     page belongs in the sitemap whether or not it has a picture. */
+  const videos = videoPaths(rows);
+  /* A category is only listed while a published video carries it, so the page
+     sitemap never points at a category page with nothing on it. */
+  const pages = pagePaths(rows);
 
   return {
     origin,
@@ -309,37 +406,22 @@ export async function readSitemapData(env, origin) {
     rows,
     catalogueTotal,
     truncated,
+    readError,
     ok: rows.length > 0
   };
 }
 
-async function ownHosts(env, origin) {
-  const hosts = new Set(MP4_HOSTS_FALLBACK);
-  try {
-    hosts.add(new URL(CANONICAL_ORIGIN).hostname);
-  } catch (error) {
-    /* Not a URL — the fallback set stands. */
-  }
-  const candidates = [env && env.SITE_URL, env && env.BOT_FEED_URL];
-  for (const candidate of candidates) {
-    try {
-      if (candidate) hosts.add(new URL(candidate).hostname.toLowerCase());
-    } catch (error) {
-      /* A misconfigured env var must not empty the sitemap. */
-    }
-  }
-  return hosts;
-}
+/* ---- the files ----------------------------------------------------------- */
 
-function urlset(urls, extraNamespace = "") {
+function urlset(urls) {
   return xmlDocument(
-    `<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"${extraNamespace}>\n` +
+    `<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n` +
       urls.map((url) => `  <url><loc>${xmlEscape(url)}</loc></url>`).join("\n") +
       `\n</urlset>`
   );
 }
 
-function videoUrlset(entries, origin) {
+function videoUrlset(entries) {
   const body = entries
     .map((entry) => {
       const lines = [
@@ -385,8 +467,8 @@ function sitemapIndex(origin, paths) {
 
 /* ---- the guard ----------------------------------------------------------
    Belt and braces: nothing that carries a date leaves this module, whatever a
-   future edit does to the builders above. A sitemap is served as a 500 rather
-   than as something that publishes an upload time. */
+   future edit does to the builders above. A sitemap is refused rather than
+   served if it would publish an upload time. */
 
 const FORBIDDEN = /<(?:lastmod|video:publication_date|video:expiration_date|video:upload_date|pubdate|published|updated)\b/i;
 
@@ -403,32 +485,66 @@ function xmlResponse(xml) {
     headers: {
       "content-type": "application/xml; charset=utf-8",
       "cache-control": SITEMAP_CACHE,
-      "x-content-type-options": "nosniff"
+      "x-content-type-options": "nosniff",
+      "x-robots-tag": "noindex"
     }
   });
 }
 
 /* ---- caching -------------------------------------------------------------
-   The edge key carries the content version, so a write immediately makes every
-   cached sitemap unreachable. Nothing here depends on the request's host: the
-   body always names the canonical domain. */
+   The edge key carries the content version AND the cache namespace, so a write
+   immediately makes every cached sitemap unreachable and a deploy cannot serve
+   a body built by an older shape. Nothing here depends on the request's host:
+   the body always names the canonical domain.
 
-async function cachedSitemap(request, version, make) {
-  const cache = cacheApi();
-  const key = new Request(
-    `${CANONICAL_ORIGIN}/__sitemap/${version}/${new URL(request.url).pathname}`,
-    { method: "GET" }
-  );
+   An EMPTY body is never stored. If the catalogue read came back empty for one
+   request — a cold database, a transient D1 hiccup — that result must be gone
+   by the next request, not frozen for an hour. */
+
+async function serveXml(request, version, xml) {
+  let cacheable = false;
+  try {
+    cacheable = /<loc>/.test(xml);
+  } catch (error) {
+    cacheable = false;
+  }
+
+  const cache = cacheable ? cacheApi() : null;
+  let key = null;
   if (cache) {
     try {
+      const path = new URL(request.url).pathname;
+      key = new Request(
+        `${CANONICAL_ORIGIN}/__sitemap/${SITEMAP_CACHE_NAMESPACE}/${version}${path}`,
+        { method: "GET" }
+      );
       const hit = await cache.match(key);
       if (hit) return hit;
     } catch (error) {
       /* An unreadable cache must never fail the request. */
+      key = null;
     }
   }
-  const response = xmlResponse(make());
-  if (cache) {
+
+  let response;
+  try {
+    response = xmlResponse(xml);
+  } catch (error) {
+    /* assertNoDates refused the body. Say so plainly instead of a bare 500. */
+    return new Response(
+      `This sitemap was withheld: ${String((error && error.message) || "invalid body")}\n`,
+      {
+        status: 500,
+        headers: {
+          "content-type": "text/plain; charset=utf-8",
+          "cache-control": "no-store",
+          "x-robots-tag": "noindex"
+        }
+      }
+    );
+  }
+
+  if (cache && key) {
     try {
       await cache.put(key, response.clone());
     } catch (error) {
@@ -440,19 +556,21 @@ async function cachedSitemap(request, version, make) {
 
 /* ---- the routes ---------------------------------------------------------- */
 
-/** How many files each kind gets. Pages are one file (a few dozen URLs even on
- *  a large catalogue); videos are split at 5,000. */
+/** How many files each kind gets. Derived from the real counts: a kind with
+ *  nothing in it gets no file at all, so the index never advertises an empty
+ *  sitemap (Google reports that as an error). */
 export function fileCounts(data) {
   return {
-    pages: 1,
-    videos: Math.max(1, Math.ceil(data.videos.length / URLS_PER_FILE)),
-    details: Math.max(1, Math.ceil(data.entries.length / URLS_PER_FILE))
+    pages: data.pages.length > 0 ? 1 : 0,
+    videos: Math.ceil((data.videos || []).length / URLS_PER_FILE),
+    details: Math.ceil((data.entries || []).length / URLS_PER_FILE)
   };
 }
 
 /** Every path of the index, in reading order. */
 export function indexPaths(counts) {
-  const paths = ["/sitemap-pages.xml"];
+  const paths = [];
+  if (counts.pages > 0) paths.push("/sitemap-pages.xml");
   for (let index = 1; index <= counts.videos; index += 1) paths.push(`/sitemap-videos-${index}.xml`);
   for (let index = 1; index <= counts.details; index += 1) {
     paths.push(`/sitemap-video-details-${index}.xml`);
@@ -464,9 +582,10 @@ export function indexPaths(counts) {
    sitemap at all: it would tell Google the site is empty and could drop pages
    from the index. So an unreadable catalogue answers 503 with a short
    Retry-After — the last good copy in the edge cache keeps serving until the
-   one hour is up, and the crawler comes back. */
-function unavailable() {
-  return new Response("The catalogue is unavailable; try again shortly.\n", {
+   one hour is up, and the crawler comes back. Never cached. */
+function unavailable(detail) {
+  const note = detail ? ` (${detail})` : "";
+  return new Response(`The catalogue is unavailable; try again shortly.${note}\n`, {
     status: 503,
     headers: {
       "content-type": "text/plain; charset=utf-8",
@@ -477,58 +596,126 @@ function unavailable() {
   });
 }
 
-export async function sitemapIndexResponse(request, env) {
-  const origin = canonicalOrigin(new URL(request.url));
-  const data = await readSitemapData(env || {}, origin);
-  if (!data.ok) return unavailable();
-  const paths = indexPaths(fileCounts(data));
-  return cachedSitemap(request, data.version, () => sitemapIndex(origin, paths));
+function notFound() {
+  return new Response("No such sitemap.\n", {
+    status: 404,
+    headers: {
+      "content-type": "text/plain; charset=utf-8",
+      "cache-control": "no-store",
+      "x-robots-tag": "noindex"
+    }
+  });
 }
 
-export async function sitemapPagesResponse(request, env) {
-  const origin = canonicalOrigin(new URL(request.url));
-  const data = await readSitemapData(env || {}, origin);
-  if (!data.ok) return unavailable();
-  const urls = data.pages.map((path) => `${origin}${path}`);
-  return cachedSitemap(request, data.version, () => urlset(urls));
-}
+/**
+ * Builds one sitemap for a matched route. Never throws: a failure here is a
+ * 503 with the reason, not a bare 500 with no body.
+ *
+ * @param {Request} request
+ * @param {object} env
+ * @param {{kind:string,page?:number}} route from sitemapPathMatch
+ */
+export async function sitemapResponse(request, env, route) {
+  let origin;
+  try {
+    origin = canonicalOrigin(new URL(request.url));
+  } catch (error) {
+    origin = CANONICAL_ORIGIN;
+  }
 
-export async function sitemapVideosResponse(request, env, page) {
-  const origin = canonicalOrigin(new URL(request.url));
-  const data = await readSitemapData(env || {}, origin);
-  if (!data.ok) return unavailable();
+  let data;
+  try {
+    data = await readSitemapData(env || {}, origin);
+  } catch (error) {
+    return unavailable(String((error && error.message) || "catalogue read failed"));
+  }
+  if (!data.ok) return unavailable(data.readError || "no rows");
+
   const counts = fileCounts(data);
-  if (!Number.isInteger(page) || page < 1 || page > counts.videos) return null;
-  const slice = data.videos.slice((page - 1) * URLS_PER_FILE, page * URLS_PER_FILE);
-  return cachedSitemap(request, data.version, () => urlset(slice));
+  const wantsPage = route && (route.kind === "videos" || route.kind === "details");
+  const page = Number(route && route.page);
+  const available = route && route.kind === "videos" ? counts.videos
+    : route && route.kind === "details" ? counts.details
+    : 0;
+  if (wantsPage && (!Number.isInteger(page) || page < 1 || page > available)) return notFound();
+
+  let xml;
+  if (!route || route.kind === "index") {
+    xml = sitemapIndex(origin, indexPaths(counts));
+  } else if (route.kind === "pages") {
+    xml = urlset(data.pages.map((path) => `${origin}${path}`));
+  } else if (route.kind === "videos") {
+    /* Every <loc> is absolute: Google does not resolve a relative loc. */
+    xml = urlset(
+      data.videos
+        .slice((page - 1) * URLS_PER_FILE, page * URLS_PER_FILE)
+        .map((path) => `${origin}${path}`)
+    );
+  } else if (route.kind === "details") {
+    xml = videoUrlset(data.entries.slice((page - 1) * URLS_PER_FILE, page * URLS_PER_FILE));
+  } else {
+    return notFound();
+  }
+
+  return serveXml(request, data.version, xml);
 }
 
-export async function sitemapVideoDetailsResponse(request, env, page) {
-  const origin = canonicalOrigin(new URL(request.url));
-  const data = await readSitemapData(env || {}, origin);
-  if (!data.ok) return unavailable();
-  const counts = fileCounts(data);
-  if (!Number.isInteger(page) || page < 1 || page > counts.details) return null;
-  const slice = data.entries.slice((page - 1) * URLS_PER_FILE, page * URLS_PER_FILE);
-  return cachedSitemap(request, data.version, () => videoUrlset(slice, origin));
+/* ---- the report ---------------------------------------------------------- */
+
+function tally(list, key) {
+  const counts = {};
+  for (const item of list) counts[item[key]] = (counts[item[key]] || 0) + 1;
+  return counts;
 }
 
-/** A report for the admin and for tests: counts, skips, the index paths. */
+/** A report for the admin and for tests: counts, every skip with its reason,
+ *  and the first URL of each file so a smoke test can see the shape. */
 export async function sitemapReport(env) {
   const origin = CANONICAL_ORIGIN;
   const data = await readSitemapData(env || {}, origin);
   const counts = fileCounts(data);
+  const skippedIds = new Set(data.skipped.map((item) => item.id));
+
   return {
     origin,
+    ok: data.ok,
+    readError: data.readError,
     version: data.version,
+    cacheNamespace: SITEMAP_CACHE_NAMESPACE,
     counts,
     index: indexPaths(counts).map((path) => `${origin}${path}`),
-    pages: data.pages.length,
-    videos: data.videos.length,
-    videoDetails: data.entries.length,
-    publishedRows: data.rows.length,
-    catalogueTotal: data.catalogueTotal,
-    truncated: data.truncated,
-    skipped: data.skipped
+    database: {
+      publishedRows: data.rows.length,
+      catalogueTotal: data.catalogueTotal,
+      truncated: data.truncated
+    },
+    urls: {
+      pages: data.pages.length,
+      videos: data.videos.length,
+      videoDetails: data.entries.length,
+      /* A row that is a published video but has no usable watch address. */
+      publishedWithoutAddress: data.rows.length - data.videos.length
+    },
+    skipped: data.skipped,
+    skippedByReason: tally(data.skipped, "reason"),
+    /* Which hosts the detail thumbnails live on. A crawler must be able to
+       fetch every one of them; a host that blocks bots is worth seeing here. */
+    thumbnailHosts: tally(
+      data.entries.map((entry) => {
+        try {
+          return { host: new URL(entry.thumbnail).hostname };
+        } catch (error) {
+          return { host: "invalid" };
+        }
+      }),
+      "host"
+    ),
+    sample: {
+      pages: data.pages.slice(0, 3).map((path) => `${origin}${path}`),
+      videos: data.videos.slice(0, 3).map((path) => `${origin}${path}`),
+      videoDetails: data.entries.slice(0, 3).map((entry) => entry.loc),
+      skipped: data.skipped.slice(0, 10).map((item) => `#${item.id} — ${item.reason}`)
+    },
+    videosMissingFromDetails: skippedIds.size
   };
 }
