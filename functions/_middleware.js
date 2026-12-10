@@ -12,7 +12,9 @@
    the HTML at the edge instead of being hand-edited into every HTML file on
    every deploy. A new deploy therefore always ships new asset URLs.          */
 
+import { CANONICAL_ORIGIN, watchTarget } from "./_lib/seo.js";
 import { injectWatchMeta, watchMeta } from "./_lib/watch-meta.js";
+import { isSearchNoindex } from "./_lib/seo-page.js";
 import {
   deployVersion,
   versionHtml,
@@ -23,6 +25,44 @@ import {
 } from "./_lib/asset-version.js";
 
 const MAX_DETAIL = 300;
+
+/* ---- ONE CANONICAL DOMAIN ------------------------------------------------
+   https://bootymansion.com is the only address of the site. www. and the
+   Pages preview host both 301 to it, keeping the path and the query string.
+   The comparison is by hostname only, so the redirect works whether the
+   request arrived over http or https, and it can never loop: the canonical
+   host matches neither alias.                                          */
+
+const CANONICAL_HOST = new URL(CANONICAL_ORIGIN).hostname;
+
+/* The exact aliases, never a pattern. The project's own Pages host is an alias;
+   a preview deployment is NOT — it answers with its own build hash
+   (<hash>.boootymansion.pages.dev), and redirecting those to production would
+   make every pull request's preview open the live site. */
+const ALIAS_HOSTS = [
+  `www.${CANONICAL_HOST}`,
+  "boootymansion.pages.dev"
+];
+
+function isAliasHost(hostname) {
+  const host = String(hostname || "").toLowerCase();
+  return Boolean(host) && host !== CANONICAL_HOST && ALIAS_HOSTS.includes(host);
+}
+
+function canonicalRedirect(url) {
+  const next = new URL(url.toString());
+  next.protocol = "https:";
+  next.host = CANONICAL_HOST;
+  return new Response(null, {
+    status: 301,
+    headers: {
+      location: next.toString(),
+      /* Never cached: a stale permanent redirect is how an old host keeps
+         answering after the domain has moved. */
+      "cache-control": "no-cache"
+    }
+  });
+}
 
 function cleanDetail(value) {
   return String(value == null ? "" : value)
@@ -65,6 +105,18 @@ function errorResponse(request, error) {
   );
 }
 
+/* The pages whose own <meta name="robots"> this middleware can restate in a
+   header. The HTML pages an admin writes are noindex for the same reason. */
+function isPagePath(path) {
+  return (
+    path === "/" ||
+    path === "/index.html" ||
+    path === "/watch" ||
+    path === "/watch/" ||
+    path.startsWith("/watch/")
+  );
+}
+
 function securityHeaders(headers, path) {
   headers.set("x-content-type-options", "nosniff");
   headers.set("referrer-policy", "strict-origin-when-cross-origin");
@@ -98,6 +150,11 @@ export async function onRequest(context) {
   const url = new URL(context.request.url);
   const path = url.pathname;
 
+  /* One address per page. _redirects is applied by Pages before Functions, so
+     those rules are the norm; this is the copy for a request that reaches the
+     middleware anyway. The other hostnames never get a body. */
+  if (isAliasHost(url.hostname)) return canonicalRedirect(url);
+
   let response;
   try {
     response = await context.next();
@@ -110,6 +167,14 @@ export async function onRequest(context) {
   const headers = new Headers(response.headers);
   securityHeaders(headers, path);
 
+  /* A search result, a filtered or sorted view, a page number or a shared link
+     with tracking parameters is the same page with a query: useful to the
+     visitor, never to a crawler. The header covers the case where a crawler
+     never reads the page's own tag. */
+  if (isPagePath(path) && isSearchNoindex(url)) {
+    headers.set("x-robots-tag", "noindex, nofollow");
+  }
+
   /* The watch URL must always be a page, never a download. The dedicated
      watch Function also removes this header; this is the belt-and-braces
      path for deployments where only the middleware matches /watch/. */
@@ -117,6 +182,13 @@ export async function onRequest(context) {
   if (isWatch) headers.delete("content-disposition");
 
   const isScriptOrStyle = /\.(?:js|mjs|css)$/i.test(path);
+
+  /* The sitemap is a list of addresses, not a page: no robot should index the
+     file itself, and its own one-hour cache policy (set by its Function) is
+     kept as it is. */
+  if (/^\/sitemaps?\/?/.test(path) || path === "/robots.txt") {
+    headers.set("x-robots-tag", "noindex");
+  }
 
   /* A 304 carries no body, but it must still repeat the same cache policy.
      Versioned JS/CSS keep their Last-Modified; everything else (API, media,
@@ -156,14 +228,17 @@ export async function onRequest(context) {
   try {
     html = await response.clone().text();
 
-    if (isWatch && response.status === 200) {
-      /* If the dedicated watch Function did not run (route matching differs
-         between Pages projects), inject the social preview tags here as a
-         fallback. injectWatchMeta is idempotent, so running it in both places
-         is harmless. */
-      const id = String(url.searchParams.get("v") || "").trim();
-      if (id && !/<meta\s+property="og:url"/i.test(html)) {
-        const meta = await watchMeta(context.env, url.origin, id);
+    /* The watch page's own head (title, canonical, social tags, JSON-LD) is
+       written by functions/watch/[id].js, which also owns the readable URL and
+       the 301s from the old /watch/?v= links. If that Function did not run
+       (route matching differs between Pages projects), fall back to the
+       social-preview tags here: without a canonical, a crawler would index the
+       address it was given. injectWatchMeta is idempotent. Older builds also
+       rewrite the tags at runtime, so this stays a safety net only. */
+    if (isWatch && response.status === 200 && !/<link\s+rel="canonical"/i.test(html)) {
+      const target = watchTarget(path, url.searchParams);
+      if (target && target.id) {
+        const meta = await watchMeta(context.env, url.origin, target.id);
         html = injectWatchMeta(html, meta);
       }
     }

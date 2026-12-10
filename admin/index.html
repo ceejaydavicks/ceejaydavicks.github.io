@@ -414,6 +414,21 @@
     .check label { margin: 0; font-size: 13px; color: var(--text); }
 
     .hint { margin: 0.3rem 0 0; color: var(--quiet); font-size: 11.5px; }
+    .hint-inline { color: var(--quiet); font-weight: 400; }
+
+    /* One small textarea per category, in the Settings tab. The list can grow,
+       so it is capped in height and scrolls rather than pushing the form down
+       the page. */
+    .category-description-fields {
+      display: flex;
+      flex-direction: column;
+      gap: 0.7rem;
+      max-height: 340px;
+      overflow-y: auto;
+      padding: 0.15rem 0.15rem 0.15rem 0;
+    }
+    .category-description-fields .field { gap: 0.3rem; }
+    .category-description-fields textarea { min-height: 60px; }
     .hint.is-alert { color: #FB7185; font-weight: 600; }
     /* The live "Detected:" line under the embed code box. */
     .embed-detect:empty { display: none; }
@@ -643,6 +658,24 @@
               <label for="telegram-url">Telegram link</label>
               <input id="telegram-url" type="url" placeholder="https://t.me/yourchannel">
               <p class="hint">Leave empty to keep the Telegram buttons inactive.</p>
+            </div>
+            <div class="field">
+              <label for="site-description">Site description</label>
+              <textarea id="site-description" rows="4" maxlength="800"
+                placeholder="One short paragraph about the site, in your own words."></textarea>
+              <p class="hint">
+                The introduction shown at the bottom of the home page, and the description search
+                engines read. Plain text — around 60 to 100 words is plenty. Leave empty for the
+                built-in wording.
+              </p>
+            </div>
+            <div class="field">
+              <label>Category descriptions <span class="hint-inline">(optional)</span></label>
+              <div id="category-description-fields" class="category-description-fields"></div>
+              <p class="hint">
+                One short paragraph for a category page. A category without its own text uses the
+                site description above.
+              </p>
             </div>
           </div>
 
@@ -1028,6 +1061,18 @@
         const data = await api("/api/videos?all=1");
         state.videos = Array.isArray(data.videos) ? data.videos : [];
         renderVideos();
+        /* A newly tagged video adds a category to the Settings tab. Anything
+           typed into the fields is kept: it is read back by category name and
+           restored, so a refresh never eats an unsaved edit. */
+        const descriptionHost = $("#category-description-fields");
+        if (descriptionHost && descriptionHost.querySelector("[data-category-name]")) {
+          const typed = collectCategoryDescriptions();
+          renderCategoryDescriptionFields();
+          descriptionHost.querySelectorAll("[data-category-name]").forEach((input) => {
+            const name = input.dataset.categoryName;
+            if (Object.prototype.hasOwnProperty.call(typed, name)) input.value = typed[name];
+          });
+        }
       } catch (error) {
         if (error.message !== "Unauthorized") toast(error.message, true);
       }
@@ -2300,11 +2345,89 @@
       }
     }
 
+    /* ---------------------------------------------------------------- */
+    /* page descriptions (the site's own introduction copy)              */
+    /* ---------------------------------------------------------------- */
+
+    /* The categories the panel knows about: every tag in use in the catalogue,
+       plus any category that already has a saved description (so a tag that was
+       removed from the last video keeps its text instead of silently losing
+       it). "All", "Shorts" and "Movies" are views, not categories. */
+    function categoryNames() {
+      const reserved = /^(all|shorts|movies)$/i;
+      const saved = state.settings && state.settings.categoryDescriptions;
+      const names = new Map();
+      const add = (raw) => {
+        const value = String(raw || "").trim();
+        if (!value || reserved.test(value)) return;
+        const key = value.toLowerCase();
+        if (!names.has(key)) names.set(key, value);
+      };
+      for (const video of state.videos || []) {
+        for (const tag of `${video.tag || ""},${video.tags || ""}`.split(",")) add(tag);
+      }
+      for (const name of Object.keys(saved || {})) add(name);
+      return [...names.values()].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+    }
+
+    /* One labelled textarea per category. Plain text, saved with the form. */
+    function renderCategoryDescriptionFields() {
+      const host = $("#category-description-fields");
+      if (!host) return;
+      const saved = (state.settings && state.settings.categoryDescriptions) || {};
+      const savedByKey = new Map(
+        Object.entries(saved).map(([name, text]) => [String(name).toLowerCase(), text])
+      );
+      const names = categoryNames();
+      host.replaceChildren();
+
+      if (!names.length) {
+        const empty = document.createElement("p");
+        empty.className = "hint";
+        empty.textContent = "No categories yet. A category appears when a video has a tag.";
+        host.append(empty);
+        return;
+      }
+
+      for (const name of names) {
+        const field = document.createElement("div");
+        field.className = "field";
+
+        const label = document.createElement("label");
+        const id = `category-desc-${name.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`;
+        label.setAttribute("for", id);
+        label.textContent = name;
+
+        const input = document.createElement("textarea");
+        input.id = id;
+        input.rows = 2;
+        input.maxLength = 800;
+        input.dataset.categoryName = name;
+        input.value = savedByKey.get(name.toLowerCase()) || "";
+        input.placeholder = `One short paragraph about ${name}.`;
+
+        field.append(label, input);
+        host.append(field);
+      }
+    }
+
+    /* What the panel sends for the category fields: every visible field, so an
+       emptied box really clears that category's text. */
+    function collectCategoryDescriptions() {
+      const out = {};
+      document.querySelectorAll("#category-description-fields [data-category-name]").forEach((input) => {
+        out[input.dataset.categoryName] = input.value.trim();
+      });
+      return out;
+    }
+
     function fillSettings(settings) {
       $("#site-name").value = settings.siteName || "";
       $("#telegram-url").value = settings.telegramUrl || "";
       $("#bot-feed-url").value = settings.botFeedUrl || "";
       $("#cam-girls-url").value = settings.camGirlsUrl || "";
+      $("#site-description").value = settings.siteDescription || "";
+      renderCategoryDescriptionFields();
       fillAds(settings.ads);
       $("#brand-name").textContent = settings.siteName || "Admin";
       document.title = `${settings.siteName || "Admin"} · Admin`;
@@ -2736,6 +2859,9 @@
             siteName: $("#site-name").value.trim(),
             telegramUrl: $("#telegram-url").value.trim(),
             botFeedUrl: $("#bot-feed-url").value.trim(),
+            /* The introduction copy for the public pages. */
+            siteDescription: $("#site-description").value.trim(),
+            categoryDescriptions: collectCategoryDescriptions(),
             /* The Live chat link and the three ad placements have their own
                Save/Clear buttons, so this one never overwrites them. */
             camGirlsUrl: $("#cam-girls-url").value.trim()

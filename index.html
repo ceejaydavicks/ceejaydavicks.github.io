@@ -37,7 +37,7 @@
       var preload = document.createElement("link");
       preload.setAttribute("rel", "preload");
       preload.setAttribute("as", "image");
-      preload.href = "./assets/logo-icon-v2.png";
+      preload.href = "/assets/logo-icon-v2.png";
       preload.setAttribute("fetchpriority", "high");
       document.head.appendChild(preload);
     })();
@@ -86,6 +86,20 @@
   <script src="./assets/age-gate.js"></script>
 
   <script src="/assets/preloader.js"></script>
+  <script id="preloader-guard">
+    /* The loader is created when preloader.js runs. On a page whose content is
+       already in the HTML the `load` event can have fired by then, and the
+       loader would sit over a finished page until its 8s failsafe. Hide it
+       immediately in that case. */
+    (function () {
+      var preloader = document.getElementById("preloader");
+      if (!preloader) return;
+      var hide = function () { preloader.classList.add("is-done"); };
+      if (document.readyState === "complete") hide();
+      else window.addEventListener("load", hide, { once: true });
+      window.setTimeout(hide, 8000);
+    })();
+  </script>
 
   <div class="ambient" aria-hidden="true"></div>
   <a class="skip-link" href="#main">Skip to content</a>
@@ -104,6 +118,20 @@
     <!-- Static placeholders: visible from the very first paint, with no JS.
          They are hidden as soon as the catalogue renders (or an error shows),
          so a slow or failed request can never leave an empty page. -->
+    <script>
+      /* The page was rendered with its cards in the HTML. Show them straight
+         away — the preloader is an overlay, the cards are already there — and
+         drop the skeleton placeholders, which only exist for the JavaScript
+         feed. Runs inline, before the first paint, so nothing flashes. */
+      document.documentElement.classList.add("seo-cards");
+      (function () {
+        var skeleton = document.getElementById("feed-skeleton");
+        if (skeleton) skeleton.hidden = true;
+        var chips = document.querySelector(".chips-shell");
+        if (chips) chips.hidden = false;
+      })();
+    </script>
+
     <div class="feed-skeleton" id="feed-skeleton" aria-hidden="true">
       <div class="skeleton-chips">
         <span class="skeleton-chip"></span><span class="skeleton-chip"></span>
@@ -143,19 +171,24 @@
 
     <section class="section" id="filtered-section" aria-labelledby="filtered-title" hidden>
       <div class="section-head compact-section-head">
-        <h1 id="filtered-title">Videos</h1>
+        <h2 id="filtered-title">Videos</h2>
         <button class="link-btn" type="button" data-clear-filter>Clear filter</button>
       </div>
       <div class="grid-filtered masonry-grid" id="filtered-grid"></div>
     </section>
 
     <section class="section" id="catalogue-section" aria-labelledby="catalogue-title" hidden>
-      <div class="section-head compact-section-head"><h1 id="catalogue-title"></h1></div>
+      <div class="section-head compact-section-head"><h2 id="catalogue-title"></h2></div>
       <div class="sort-toggle" id="sort-toggle" role="group" aria-label="Sort videos" hidden>
         <button class="chip" type="button" data-sort="shuffle">Shuffle</button>
         <button class="chip" type="button" data-sort="newest">Newest</button>
       </div>
       <div id="catalogue-grid" class="grid-filtered masonry-grid"></div>
+      <!-- Only a browser without JavaScript paints this grid: it is the same
+           cards, rendered by the server for ?view=shorts/movies/library and
+           for ?category=… . The script above empties it before its own feed
+           renders, so no video is ever shown twice. -->
+      <div id="catalogue-seo-grid" class="grid-filtered masonry-grid" data-seo-grid></div>
     </section>
 
     <p class="catalogue-empty" id="catalogue-empty" hidden>No videos found.</p>
@@ -190,6 +223,8 @@
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
   <script type="module">
+    import { watchPathFor } from "/assets/watch-url.js";
+
     /* ================================================================
        CONFIG — edit these three values only
        ================================================================ */
@@ -446,11 +481,27 @@
       };
     }
 
+    /* The first paint. The server wrote the newest cards into the HTML; their
+       own rows are embedded next to them, so those cards are re-created from
+       the same data instead of being replaced by a skeleton and put back a
+       moment later. The feed is still fetched and still wins: the first paint
+       is replaced by the (shuffled) feed as soon as it arrives, and nothing is
+       ever shown twice. */
+    const FIRST_PAINT = window.Catalogue?.firstPaintRows?.() || null;
+
     const siteVideos = (Array.isArray(rawVideos) ? rawVideos : [])
       .map(apiLive ? apiRowToVideo : (video) => video)
       .filter(Boolean);
 
     const VIDEOS = siteVideos.map(normalizeVideo).filter(Boolean);
+
+    /* The first paint is only used when the feed itself came back empty or
+       failed: a working feed is the page, and re-rendering it over the cards
+       the server already wrote would only cause a flicker. */
+    const firstPaintVideos = (!VIDEOS.length && FIRST_PAINT)
+      ? FIRST_PAINT.map((row, index) => normalizeVideo(row, index)).filter(Boolean)
+      : [];
+    const PAINT_VIDEOS = VIDEOS.length ? VIDEOS : firstPaintVideos;
 
     const videoKind = (video) => window.VideoRules.kind(video.durationSeconds);
     const isShort = (video) => videoKind(video) === "short";
@@ -467,19 +518,19 @@
        and the search tie-break. Pinned-first is applied locally from the
        pinned/featured flags, so no date is needed for that either.
        ================================================================ */
-    const RECENCY_RANK = new Map(VIDEOS.map((video, index) => [video.id, index]));
+    const RECENCY_RANK = new Map(PAINT_VIDEOS.map((video, index) => [video.id, index]));
     function recencyScore(video) {
       const rank = RECENCY_RANK.get(video && video.id);
-      return Number.isFinite(rank) ? VIDEOS.length - rank : 0;
+      return Number.isFinite(rank) ? PAINT_VIDEOS.length - rank : 0;
     }
 
     function videoTags(video) {
       return [...new Set([...(video.tags || []), video.tag].map((tag) => clean(tag)).filter(Boolean))];
     }
 
-    const categories = [...new Set(VIDEOS.flatMap(videoTags).filter((tag) => !/^(all|shorts|movies)$/i.test(tag)))];
+    const categories = [...new Set(PAINT_VIDEOS.flatMap(videoTags).filter((tag) => !/^(all|shorts|movies)$/i.test(tag)))];
     /* The API is already newest-first. Keep that exact order. */
-    const BY_RECENCY = VIDEOS.slice();
+    const BY_RECENCY = PAINT_VIDEOS.slice();
     const PINNED_FIRST = BY_RECENCY.slice().sort((a, b) => Number(Boolean(b.pinned || b.featured)) - Number(Boolean(a.pinned || a.featured)));
     const MOVIES = PINNED_FIRST.filter(isMovie);
     const SHORTS = PINNED_FIRST.filter(isShort);
@@ -1199,6 +1250,13 @@
 
     function resetGrid(grid) {
       grid.replaceChildren();
+      /* The server-rendered cards (present for a no-JavaScript visitor) are
+         cleared by the catalogue grid's own reset, so the browser's feed never
+         sits above a duplicate. */
+      if (grid.id === "catalogue-grid") {
+        const seoGrid = document.getElementById("catalogue-seo-grid");
+        if (seoGrid) seoGrid.replaceChildren();
+      }
       grid.style.minHeight = "";
       grid._masonryCards = [];
       grid._masonryColumns = null;
@@ -1276,11 +1334,13 @@
       appendVideoBatch(grid, items, options);
     }
 
+    /* /watch/<id>-<slug> — the same address the server writes into every
+       card, the canonical tag and the sitemap (see assets/watch-url.js). */
     function watchUrl(video) {
       if (!video) return "/";
       const id = String(video.id || "");
       const key = id.replace(/^a/, "") || id;
-      return `/watch/?v=${encodeURIComponent(key)}`;
+      return watchPathFor(key, video.title, video.slug);
     }
 
     /* ================================================================
@@ -1356,6 +1416,10 @@
     function renderChips() {
       const bar = $("#chips");
       if (chipsShell) chipsShell.hidden = state.view !== "home";
+      /* The server may have written the same chips as plain links (for a page
+         with no JavaScript). The script rebuilds them as buttons right away,
+         so drop the server's copies first and let this render be the only one. */
+      bar.querySelectorAll("[data-seo-chip]").forEach((chip) => chip.remove());
       /* All, Newest, then the tag chips. Shorts and Movies are views of their
          own (bottom bar + drawer), not filters of the home feed. */
       const labels = ["All", "Newest", ...categories];
@@ -1853,24 +1917,31 @@
         node.textContent = SITE_NAME;
       });
 
+      /* The head of a server-rendered page is already correct and specific to
+         the page (its own title, description, canonical and social tags). Only
+         a page that reached the browser without that Function — a local static
+         preview — falls back to building them from the site name here. */
+      const serverRendered = document.documentElement.getAttribute("data-seo") === "1";
       const suffix = " | Curated Video Entertainment";
-      document.title = `${SITE_NAME}${suffix}`;
-      document.querySelector('meta[name="author"]')?.setAttribute("content", SITE_NAME);
-      document.querySelector('meta[name="description"]')?.setAttribute(
-        "content",
-        `${SITE_NAME} is a home for curated Movies, Shorts, and video picks.`
-      );
-      document.querySelector('meta[property="og:site_name"]')?.setAttribute("content", SITE_NAME);
-      document.querySelector('meta[property="og:title"]')?.setAttribute("content", `${SITE_NAME}${suffix}`);
-      document.querySelector('meta[property="og:description"]')?.setAttribute(
-        "content",
-        `Explore Movies, Shorts, and the latest videos at ${SITE_NAME}.`
-      );
-      document.querySelector('meta[name="twitter:title"]')?.setAttribute("content", `${SITE_NAME}${suffix}`);
-      document.querySelector('meta[name="twitter:description"]')?.setAttribute(
-        "content",
-        `Explore Movies, Shorts, and the latest videos at ${SITE_NAME}.`
-      );
+      if (!serverRendered) {
+        document.title = `${SITE_NAME}${suffix}`;
+        document.querySelector('meta[name="author"]')?.setAttribute("content", SITE_NAME);
+        document.querySelector('meta[name="description"]')?.setAttribute(
+          "content",
+          `${SITE_NAME} is a home for curated Movies, Shorts, and video picks.`
+        );
+        document.querySelector('meta[property="og:site_name"]')?.setAttribute("content", SITE_NAME);
+        document.querySelector('meta[property="og:title"]')?.setAttribute("content", `${SITE_NAME}${suffix}`);
+        document.querySelector('meta[property="og:description"]')?.setAttribute(
+          "content",
+          `Explore Movies, Shorts, and the latest videos at ${SITE_NAME}.`
+        );
+        document.querySelector('meta[name="twitter:title"]')?.setAttribute("content", `${SITE_NAME}${suffix}`);
+        document.querySelector('meta[name="twitter:description"]')?.setAttribute(
+          "content",
+          `Explore Movies, Shorts, and the latest videos at ${SITE_NAME}.`
+        );
+      }
 
       const brandLink = $(".brand");
       brandLink?.setAttribute("aria-label", `${SITE_NAME} home`);
@@ -1934,7 +2005,21 @@
     setupSearch();
     setupEvents();
     ensurePageVisible();
-    if (loadError) {
+    /* The landing view. When the server wrote the cards and the feed did not
+       arrive, the first paint is drawn: the newest videos, in the same grid, as
+       real cards with real links. A working feed renders exactly as before. */
+    if (firstPaintVideos.length) {
+      renderChips();
+      const mixed = firstPaintVideos.slice();
+      showPaginatedGrid($("#discover-grid"), mixed, { native: false });
+      $("#discover-section").hidden = false;
+      /* The second block and the ad seam stay empty: this is one page of cards,
+         not a feed with an endless scroll under it. */
+      const more = $("#discover-grid-more");
+      if (more) more.replaceChildren();
+      const end = $("#feed-end");
+      if (end) end.hidden = true;
+    } else if (loadError) {
       // Still show the filter bar so the page is recognisable, never blank.
       renderChips();
       showFeedError();

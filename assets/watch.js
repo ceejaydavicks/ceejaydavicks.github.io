@@ -1,5 +1,7 @@
+import { watchPathFor } from "./watch-url.js";
+
 /* ============================================================================
-   THE WATCH PAGE — /watch?v=<id>
+   THE WATCH PAGE — /watch/<id>-<slug>
    ----------------------------------------------------------------------------
    A video of its own: its own address, its own title and meta tags, its own
    player and a "More like this" list that keeps loading while the visitor
@@ -217,7 +219,15 @@ function recencyScore(video) {
 
 /* ---- the video that was asked for --------------------------------------- */
 
-const requested = clean(new URLSearchParams(window.location.search).get("v"));
+/* The video is in the ADDRESS: /watch/61-legs-up-dick-in. The old
+   /watch/?v=61 links still work — the server answers them with a 301 to the
+   readable address — but the id is read from the path, with `?v=` as a
+   fallback for a page that arrives some other way. */
+const PATH_ID = (() => {
+  const match = /^\/watch\/(\d+)(?:-|\/|$)/.exec(window.location.pathname);
+  return match ? match[1] : "";
+})();
+const requested = PATH_ID || clean(new URLSearchParams(window.location.search).get("v"));
 let current =
   VIDEOS.find((video) => video.id === `a${requested}`) ||
   VIDEOS.find((video) => String(video.id) === requested) ||
@@ -266,6 +276,13 @@ function setMeta(selector, attribute, value) {
 }
 
 function applyHead(video) {
+  /* A page the server rendered already has its one head: its own title, its
+     caption as the description, the video's share image as og:image and the
+     readable canonical address. Writing them again from the browser would only
+     make the visible tags differ from the ones a crawler read. A page without
+     that mark (a local static preview) still gets them here. */
+  if (document.documentElement.getAttribute("data-seo") === "1") return;
+
   if (!video) {
     document.title = `Watch · ${SITE_NAME}`;
     setMeta("#meta-description", "content", "");
@@ -580,12 +597,24 @@ function toggleSave() {
   syncSaveButton(nowSaved);
 }
 
-/* Always share the public watch page — never the media file, an /api/ URL or
-   a thumbnail. Build it from the id so tracking params or a legacy /watch?v=
-   address bar can never leak into the copied link. */
+/* Always share the video's canonical page — never the media file, an /api/
+   URL or a thumbnail.
+   On a watch page the address bar already IS the canonical address: the server
+   answered the old /watch/?v=61 form with a 301 to /watch/61-legs-up-dick-in,
+   so the path carries both the id and the title slug and no query at all. That
+   path is used as it stands — it is authoritative even before the video itself
+   is known, which matters because a seeding `?v=` query may still be on the
+   address bar until the catalogue answers. Anything else is built from the id
+   and the title. */
 function publicWatchUrl(video) {
-  const id = String((video && video.id) || "").replace(/^a/, "");
-  return `${window.location.origin}/watch/?v=${encodeURIComponent(id)}`;
+  const origin = window.location.origin;
+  const here = window.location.pathname;
+  const canonicalHere = /^\/watch\/\d+(?:-[^/]*)?$/.test(here) ? `${origin}${here}` : "";
+  if (!video) return canonicalHere;
+  const id = String(video.id || "").replace(/^a/, "");
+  const match = /^\/watch\/(\d+)(?:-[^/]*)?$/.exec(here);
+  if (canonicalHere && match && match[1] === id) return canonicalHere;
+  return `${origin}${watchUrl(video)}`;
 }
 
 async function shareCurrent() {
@@ -694,9 +723,13 @@ function relatedVideos(video) {
 
 /* ---- the cards ---------------------------------------------------------- */
 
+/* The readable watch address. Server-rendered cards carry their own href
+   (/watch/61-legs-up-dick-in), so the client's cards are given the same one
+   instead of a link that would need a 301 first; the id alone is correct if a
+   title is ever missing (the server redirects it to the full form). */
 function watchUrl(video) {
   const key = String(video.id || "").replace(/^a/, "");
-  return `/watch/?v=${encodeURIComponent(key)}`;
+  return watchPathFor(key, video && video.title, video && video.slug);
 }
 
 function createCard(video, index) {
