@@ -1,24 +1,15 @@
-/* GET /sitemap.xml — the sitemap index.
+/* GET /sitemap.xml — the index.
    ----------------------------------------------------------------------------
-   The one address a crawler is given (it is the "Sitemap:" line in robots.txt).
-   It lists:
+   Lists the files that actually exist: /sitemap-pages.xml, one
+   /sitemap-videos-<n>.xml per 5,000 watch pages, and one
+   /sitemap-video-details-<n>.xml per 5,000 videos that carry a thumbnail and a
+   playable source. Every <loc> is a full https://bootymansion.com URL.
 
-     /sitemap-pages.xml                 the front door, the sections, the legal
-                                        pages and every category
-     /sitemap-videos-1.xml …            one entry per public watch page, 5,000
-                                        per file
-     /sitemap-video-details-1.xml …     the same pages with the Google video
-                                        extension
-
-   All the work lives in _lib/sitemap.js: the catalogue read, the "is this video
-   listable" rules, the escaping, the no-dates guard and the versioned edge
-   cache. This file is only the route.
-
-   Cache: at most one hour at the edge, keyed by the database's content version,
-   so an upload, edit or deletion is visible at once rather than at the end of
-   the hour. */
-import { sitemapIndexResponse } from "./_lib/sitemap.js";
+   No <lastmod>: the site hides upload dates, and a sitemap does not hand them
+   back. The body is built by sitemapResponse in _lib/sitemap.js; the
+   middleware answers this path first. */
+import { sitemapPathMatch, sitemapResponse } from "./_lib/sitemap.js";
 
 export async function onRequestGet({ request, env }) {
-  return sitemapIndexResponse(request, env);
+  return sitemapResponse(request, env, sitemapPathMatch("/sitemap.xml"));
 }

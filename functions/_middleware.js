@@ -15,6 +15,7 @@
 import { CANONICAL_ORIGIN, watchTarget } from "./_lib/seo.js";
 import { injectWatchMeta, watchMeta } from "./_lib/watch-meta.js";
 import { isSearchNoindex } from "./_lib/seo-page.js";
+import { sitemapPathMatch, sitemapResponse } from "./_lib/sitemap.js";
 import {
   deployVersion,
   versionHtml,
@@ -105,6 +106,18 @@ function errorResponse(request, error) {
   );
 }
 
+/* The exact sitemap paths this site publishes, and nothing else. It has to
+   agree with sitemapPathMatch() in _lib/sitemap.js: a path this returns true
+   for but the matcher does not know is a 404 with a clear body, never a page. */
+function isSitemapPath(path) {
+  return (
+    path === "/sitemap.xml" ||
+    path === "/sitemap-pages.xml" ||
+    /^\/sitemap-video-details-\d{1,9}\.xml$/.test(path) ||
+    /^\/sitemap-videos-\d{1,9}\.xml$/.test(path)
+  );
+}
+
 /* The pages whose own <meta name="robots"> this middleware can restate in a
    header. The HTML pages an admin writes are noindex for the same reason. */
 function isPagePath(path) {
@@ -154,6 +167,50 @@ export async function onRequest(context) {
      those rules are the norm; this is the copy for a request that reaches the
      middleware anyway. The other hostnames never get a body. */
   if (isAliasHost(url.hostname)) return canonicalRedirect(url);
+
+  /* ONE PLACE BUILD SITEMAPS ----------------------------------------------
+
+     Every sitemap is answered here, from one matcher, instead of by files
+     named `sitemap-videos-[n].xml.js`. A bracketed segment in the middle of a
+     file name is not a shape Pages promises to compile, and when it does not
+     match the request falls through to whatever else claims the path — which
+     is how a sitemap ends up as an opaque 500 with no body. This route is a
+     plain regex on the pathname, so it cannot depend on that at all.
+
+     The sitemap carries its own cache policy, content type and noindex
+     header, so it is returned as-is: no HTML rewriting, no version injection.
+     ---------------------------------------------------------------- */
+  if (isSitemapPath(path)) {
+    let sitemap;
+    try {
+      sitemap = await sitemapResponse(context.request, context.env, sitemapPathMatch(path));
+    } catch (error) {
+      /* sitemapResponse does not throw, but a request must never turn into a
+         bare 500 because of a sitemap: say so in a body Google can read. */
+      sitemap = new Response(
+        `The sitemap could not be built: ${(error && error.message) || "unknown error"}\n`,
+        {
+          status: 503,
+          headers: {
+            "content-type": "text/plain; charset=utf-8",
+            "cache-control": "no-store",
+            "retry-after": "600",
+            "x-robots-tag": "noindex"
+          }
+        }
+      );
+    }
+    const sitemapHeaders = new Headers(sitemap.headers);
+    sitemapHeaders.set("x-content-type-options", "nosniff");
+    sitemapHeaders.set("x-robots-tag", "noindex");
+    /* Never a deploy timestamp in a sitemap response. */
+    sitemapHeaders.delete("last-modified");
+    return new Response(sitemap.body, {
+      status: sitemap.status,
+      statusText: sitemap.statusText,
+      headers: sitemapHeaders
+    });
+  }
 
   let response;
   try {

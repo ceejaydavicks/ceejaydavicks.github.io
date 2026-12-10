@@ -285,7 +285,20 @@ export async function listSitemapRows(env, { pageSize = 1000, maxRows = 60000 } 
     if (page.length < pageSize) break;
   }
 
+  /* A count with no rows behind it means the catalogue changed under us (or
+     the read failed part-way): say "truncated", so a caller never mistakes a
+     partial read for the whole table. */
   return { rows, total, truncated: total > rows.length };
+}
+
+/** The exact number of rows the sitemap query selects. Used by the admin
+ *  diagnostics to answer "how many public videos are in the database?" without
+ *  pulling 400 rows over the wire. */
+export async function countSitemapRows(env) {
+  const row = await env.DB
+    .prepare(`SELECT COUNT(*) AS total FROM videos ${PUBLISHED}`)
+    .first();
+  return Number(row && row.total) || 0;
 }
 
 /* Only the fields a card actually renders. No caption/description, no play
