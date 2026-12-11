@@ -55,7 +55,9 @@ export function bodyEtag(body) {
   return `W/"${fnv1a(body).toString(16)}-${body.length.toString(16)}"`;
 }
 
-function ifNoneMatchMatches(header, etag) {
+/* Shared with /api/videos, which validates a body it built itself. Exported so
+   there is one comparison rule in the codebase instead of two. */
+export function ifNoneMatchMatches(header, etag) {
   if (!header) return false;
   const value = String(header);
   if (value.trim() === "*") return true;
