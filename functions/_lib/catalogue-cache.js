@@ -37,6 +37,8 @@ import { cacheApi } from "./edge-cache.js";
 import {
   getVideo,
   listSitemapRows,
+  readCategoryList,
+  storedVideoTotal,
   memoizedCatalogueVersion,
   readCatalogueVersion,
   seedCatalogueVersion
@@ -45,6 +47,27 @@ import {
 /* 30 seconds, the number the task asks for on lists. Short enough that an
    upload is visible in half a minute even if a version bump were missed. */
 export const CATALOGUE_TTL_SECONDS = 30;
+
+/* THE IN-MEMORY FALLBACK.
+   ----------------------------------------------------------------------------
+   caches.default is per data centre and can evict an entry at any moment. When
+   it does, the next request does a full catalogue read — and with traffic
+   spread over many colos that is exactly how a 423-row read sneaks back into
+   every page view.
+
+   This is a second, cheaper layer underneath it: the snapshot is held in the
+   isolate's own memory for up to a minute. An isolate is reused for a long
+   time on Cloudflare, so in practice this makes the catalogue read happen at
+   most ONCE PER MINUTE PER DATA CENTRE however the edge cache behaves, and it
+   costs nothing at all. It is deliberately longer-lived than the 30s edge copy
+   but never longer than a write can be tolerated: a new upload bumps the
+   content version and version 0/displaced keys are dropped immediately.
+*/
+export const MEMORY_TTL_SECONDS = 60;
+
+/* Passed as `want` by a route that needs the settings and nothing else:
+   /api/settings must not read a single video row to answer. */
+export const SETTINGS_ONLY = -1;
 
 /* When D1 refuses to serve us (daily limit, overload), keep answering from the
    last good snapshot for this long instead of showing "Couldn't load videos".
@@ -102,8 +125,9 @@ const CATALOGUE_VERSION_KEY = "catalogue_version";
    fell back to a direct read plus the full schema bootstrap. Settings are two
    tiny rows read alongside the catalogue, so the single snapshot always
    carries them and every route shares one copy. */
-function cacheKeyPath(version) {
-  return `${CACHE_ORIGIN}/__catalogue/${version}`;
+function cacheKeyPath(version, offset = 0) {
+  const suffix = offset ? `/o${offset}` : "";
+  return `${CACHE_ORIGIN}/__catalogue/${version}${suffix}`;
 }
 
 /** True when D1 refused the request because of the account's daily limit. */
@@ -118,6 +142,7 @@ function emptySnapshot() {
     rows: [],
     total: 0,
     truncated: false,
+    categories: [],
     settings: null,
     descriptions: { siteDescription: "", categoryDescriptions: {} },
     stale: false,
@@ -132,7 +157,7 @@ function emptySnapshot() {
  * Throws when the catalogue cannot be read at all, so the caller can decide
  * between "serve stale" and "fail".
  */
-async function buildSnapshot(env, version, { withSettings = true, settingsMap = null } = {}) {
+async function buildSnapshot(env, version, { withSettings = true, settingsMap = null, want = 0, offset = 0 } = {}) {
   const rows = [];
   let total = 0;
   let truncated = false;
@@ -155,13 +180,37 @@ async function buildSnapshot(env, version, { withSettings = true, settingsMap = 
      The COUNT is only needed when the catalogue is LARGER than the ceiling —
      the client then needs to know the real total to page through the API. That
      is the rare case, so it is paid for only when it happens. */
-  const ceiling = SNAPSHOT_MAX_ROWS;
-  const first = await readSnapshotPage(env, { limit: ceiling + 1, offset: 0 });
-  rows.push(...first.slice(0, ceiling));
+  /* HOW MANY ROWS ARE ACTUALLY NEEDED?
 
-  if (first.length > ceiling) {
+     A first visit only ever shows one page of cards. Reading all 423 rows to
+     render 24 is the whole reason a cold request costs a full table read, so a
+     caller that only needs a page asks for one: `want` is a row count, the
+     read stops one row past it (that extra row is how we know there are
+     more), and the snapshot is marked `partial` so nothing downstream treats
+     it as the whole catalogue.
+
+     Any route that genuinely needs everything — the sitemaps, the browser's
+     full-catalogue shuffle — asks for the full ceiling, and pays for it once
+     per minute per data centre. */
+  const ceiling = SNAPSHOT_MAX_ROWS;
+  const wanted = Math.min(Math.max(Number(want) || 0, 0) || ceiling, ceiling);
+  /* `want: -1` means "settings only, no rows": /api/settings answers from the
+     settings map and never needs a single video. */
+  const settingsOnly = Number(want) === SETTINGS_ONLY;
+  /* A route asking for a page asks for that page's offset too, so a client
+     paging through the catalogue never pulls rows it already has. */
+  const first = settingsOnly ? [] : await readSnapshotPage(env, { limit: wanted + 1, offset });
+  rows.push(...first.slice(0, wanted));
+
+  if (first.length > wanted) {
     truncated = true;
-    total = await readSnapshotTotal(env);
+    /* A partial read knows there are MORE rows but cannot know how many
+       without a COUNT, and a COUNT costs every row in the table. The published
+       total is therefore stored in settings whenever the catalogue changes
+       (refreshCategoryList in db.js) and read from the map we already have —
+       so `total` and `hasMore` stay exact and still cost nothing. */
+    const stored = storedVideoTotal(map);
+    total = stored || (wanted >= ceiling ? await readSnapshotTotal(env) : rows.length);
   } else {
     total = rows.length;
   }
@@ -173,14 +222,45 @@ async function buildSnapshot(env, version, { withSettings = true, settingsMap = 
   const settings = settingsFromMap(map);
   const descriptions = descriptionsFromMap(map);
 
+  /* WHICH CATEGORIES EXIST.
+
+     The page's category chips and the pages sitemap both need the set of
+     categories over the WHOLE catalogue, and that used to be the reason a
+     first visit had to read every row: the category listing was derived in
+     memory from the 423 rows pulled for one page of cards.
+
+     `settings` already has a row for it, written whenever the catalogue
+     changes (see refreshCategoryList in db.js), so this is a primary-key
+     lookup: ONE row. Only a database that has never been written to since
+     that feature shipped falls back to the DISTINCT scan. */
+  let categories = [];
+  const storedCategories = await readCategoryList(env);
+  if (storedCategories && storedCategories.length) {
+    categories = storedCategories;
+  } else {
+    try {
+      const { results } = await env.DB.prepare(
+        `SELECT DISTINCT tag FROM videos ${PUBLISHED} AND tag <> '' ORDER BY tag`
+      ).all();
+      categories = (results || []).map((row) => String(row.tag || "")).filter(Boolean);
+    } catch (error) {
+      /* The chips fall back to the categories in the rows we did read. */
+      categories = [...new Set(rows.map((row) => String(row.tag || "")).filter(Boolean))].sort();
+    }
+  }
+
   return {
     version: resolvedVersion || version,
     rows: rows.map(stripDate),
     total,
     truncated,
+    partial: rows.length < total || truncated,
+    offset: settingsOnly ? 0 : offset,
+    categories,
     settings,
     descriptions,
     stale: false,
+    edge: "MISS",
     at: Date.now()
   };
 }
@@ -288,7 +368,7 @@ async function readSnapshotPage(env, { limit, offset }) {
  * @param {boolean} [options.allowStale] serve an expired copy when D1 fails
  * @returns {Promise<object>} snapshot (never null)
  */
-export async function readCatalogueSnapshot(env, { withSettings = true, allowStale = true, bare = false } = {}) {
+export async function readCatalogueSnapshot(env, { withSettings = true, allowStale = true, bare = false, want = 0, offset = 0 } = {}) {
   if (!env || !env.DB) return emptySnapshot();
 
   /* The version keys the cache, and finding it must not cost a round trip:
@@ -317,9 +397,11 @@ export async function readCatalogueSnapshot(env, { withSettings = true, allowSta
     }
   }
 
-  const key = cacheKeyPath(version || 0);
-  if (memo.body && memo.key === key && Date.now() - memo.at < CATALOGUE_TTL_SECONDS * 1000) {
-    return memo.body;
+  /* A snapshot read AT an offset only answers that offset. Keyed by offset, so
+     page 2 can never be served page 1's rows from the memo or the edge. */
+  const key = cacheKeyPath(version || 0, offset);
+  if (memo.body && memo.key === key && Date.now() - memo.at < MEMORY_TTL_SECONDS * 1000) {
+    return { ...memo.body, edge: "MEMORY" };
   }
 
   const cache = cacheApi();
@@ -329,7 +411,7 @@ export async function readCatalogueSnapshot(env, { withSettings = true, allowSta
       if (hit) {
         const parsed = await hit.json();
         if (parsed && Array.isArray(parsed.rows) && parsed.rows.length) {
-          const snapshot = { ...parsed, stale: false };
+          const snapshot = { ...parsed, stale: false, edge: "HIT" };
           memo = { key, at: Date.now(), body: snapshot };
           return snapshot;
         }
@@ -356,7 +438,7 @@ export async function readCatalogueSnapshot(env, { withSettings = true, allowSta
 
   let snapshot;
   try {
-    snapshot = await buildSnapshot(env, version, { withSettings, settingsMap: bareMap });
+    snapshot = await buildSnapshot(env, version, { withSettings, settingsMap: bareMap, want, offset });
   } catch (error) {
     /* D1 refused, or the table is unreadable. Prefer the last good copy. */
     const fallback = await stale();
@@ -367,11 +449,18 @@ export async function readCatalogueSnapshot(env, { withSettings = true, allowSta
   /* An empty catalogue is a real answer (a brand-new database), but it must
      never be cached: one bad read would otherwise pin "no videos" for the
      whole TTL on every edge node that saw it. */
+  /* An EMPTY catalogue is never stored: one bad read would pin "no videos" for
+     the whole TTL. A narrow page, however, IS stored — under its own key, which
+     already carries the offset — so repeat views of page 3 are free and can
+     never be confused with the full catalogue. */
   if (!snapshot.rows.length) return snapshot;
 
   const body = JSON.stringify(snapshot);
   if (cache) {
     try {
+      /* `public, max-age=N` and nothing else: caches.default.match() honours
+         this header, and `no-cache`/`s-maxage` would make every lookup come
+         back stale (see _lib/edge-store.js). */
       await cache.put(
         new Request(key, { method: "GET" }),
         new Response(body, {
@@ -401,7 +490,7 @@ export async function readCatalogueSnapshot(env, { withSettings = true, allowSta
   /* If this read started under version 0 (no version cached yet) the copy
      stored above is keyed by the real version. Nothing else needs the 0 key. */
   if (version && cache) {
-    const zeroKey = cacheKeyPath(0);
+    const zeroKey = cacheKeyPath(0, offset);
     if (zeroKey !== key) {
       try {
         await cache.delete(new Request(zeroKey, { method: "GET" }));

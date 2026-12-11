@@ -34,6 +34,20 @@ async function probe(label, work) {
   }
 }
 
+/* Per-isolate cache for the report-only video count. */
+let videoCountMemo = { value: 0, at: 0 };
+const VIDEO_COUNT_MS = 60 * 1000;
+
+async function cachedVideoCount(env) {
+  if (videoCountMemo.value && Date.now() - videoCountMemo.at < VIDEO_COUNT_MS) {
+    return videoCountMemo.value;
+  }
+  const row = await env.DB.prepare("SELECT COUNT(*) AS total FROM videos").first();
+  const total = Number((row && (row.total ?? row.n)) || 0);
+  videoCountMemo = { value: total, at: Date.now() };
+  return total;
+}
+
 export async function onRequestGet({ request, env }) {
   const checks = {
     adminPassword: Boolean(env.ADMIN_PASSWORD && String(env.ADMIN_PASSWORD).trim()),
@@ -159,8 +173,12 @@ export async function onRequestGet({ request, env }) {
   }
 
   try {
-    await ensureSchema(env);
-    const row = await env.DB.prepare("SELECT COUNT(*) AS total FROM videos").first();
+    /* The video count is cached for 60s per data centre. This endpoint is
+       polled by uptime monitors, and each poll used to run
+       `SELECT COUNT(*) FROM videos`, which reads EVERY row in the table —
+       1,440 full scans a day from a single 60-second monitor. The count is a
+       report field, not a health signal, so a minute of staleness is free. */
+    const row = { total: await cachedVideoCount(env) };
     report.database.schemaReady = true;
     report.database.videoCount = Number((row && (row.total ?? row.n)) || 0);
     report.ok = report.connections.d1.connected;

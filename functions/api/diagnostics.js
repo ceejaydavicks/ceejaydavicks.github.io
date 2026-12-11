@@ -28,6 +28,7 @@ import { beginMetrics, meteredEnv } from "../_lib/d1-metrics.js";
 import {
   D1_DAILY_LIMIT_ROWS,
   dailyRowsRead,
+  dailyTraffic,
   recordUsage,
   rememberRouteCosts,
   samplingState,
@@ -154,6 +155,15 @@ export async function onRequestGet({ request, env }) {
     }
   }
 
+  /* The traffic mix: what fraction of requests are crawlers. A read bill
+     without this is a number you cannot act on. */
+  let traffic = null;
+  try {
+    traffic = await dailyTraffic(env);
+  } catch (error) {
+    traffic = { error: String((error && error.message) || error) };
+  }
+
   let measurements = null;
   let explain = null;
   if (url.searchParams.get("run") !== "0") {
@@ -184,6 +194,8 @@ export async function onRequestGet({ request, env }) {
       measurements,
       /* Accumulated per-day ledger, when sampling was on. */
       daily,
+      /* Who is asking: browser vs Googlebot vs other crawlers. */
+      traffic,
       /* Which statements are index-backed. */
       explain,
       howToRead: {

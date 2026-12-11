@@ -526,14 +526,45 @@ function xmlResponse(xml) {
  * module counter avoids a D1 read for the version on every sitemap fetch.
  * Returns null (never throws) when the cache is missing, empty or unreadable.
  */
+/* The last body this isolate built, per path. The Cache API is per data centre
+   and can evict at any time; when it does, this is what stops a crawler fetch
+   turning into another full catalogue read. One minute, like the catalogue. */
+const sitemapMemo = new Map();
+const SITEMAP_MEMO_MS = 60 * 1000;
+
+function memoGet(path) {
+  const entry = sitemapMemo.get(path);
+  if (!entry) return null;
+  if (Date.now() - entry.at >= SITEMAP_MEMO_MS) {
+    sitemapMemo.delete(path);
+    return null;
+  }
+  const out = new Response(entry.body, { status: 200, headers: entry.headers });
+  out.headers.set("x-edge-cache", "MEMORY");
+  return out;
+}
+
+function memoPut(path, text, headers) {
+  sitemapMemo.set(path, { body: text, headers, at: Date.now() });
+  /* A sitemap set is a handful of files; drop anything older than the window
+     so the map cannot grow with query-string variants. */
+  if (sitemapMemo.size > 40) {
+    const oldest = [...sitemapMemo.entries()].sort((a, b) => a[1].at - b[1].at)[0];
+    if (oldest) sitemapMemo.delete(oldest[0]);
+  }
+}
+
 async function cachedSitemap(env, request, versionHint) {
+  const path = new URL(request.url).pathname;
+  const memoHit = memoGet(path);
+  if (memoHit) return memoHit;
+
   const cache = cacheApi();
   if (!cache) return null;
   const version = Number(versionHint) || memoizedCatalogueVersion();
   if (!version) return null;
   let key;
   try {
-    const path = new URL(request.url).pathname;
     key = new Request(
       `${CANONICAL_ORIGIN}/__sitemap/${SITEMAP_CACHE_NAMESPACE}/${version}${path}`,
       { method: "GET" }
@@ -544,7 +575,9 @@ async function cachedSitemap(env, request, versionHint) {
        empty sitemap must never be answered as if it were a good one. */
     const text = await hit.clone().text();
     if (!/<loc>/.test(text)) return null;
-    return hit;
+    const out = new Response(hit.body, hit);
+    out.headers.set("x-edge-cache", "HIT");
+    return out;
   } catch (error) {
     return null;
   }
@@ -605,7 +638,19 @@ async function serveXml(request, version, xml) {
 
   if (cache && key) {
     try {
-      await cache.put(key, response.clone());
+      /* STORED WITH `public, max-age=N`, NOT the browser's `no-cache`.
+
+         caches.default.match() honours Cache-Control: an entry stored with
+         `no-cache` is handed back as stale on every lookup, so this cache
+         never hit and every crawler fetch re-read the entire catalogue. The
+         browser still gets `no-cache` from xmlResponse() above — only the
+         stored copy carries the max-age that makes match() respect it. */
+      const stored = new Headers(response.headers);
+      stored.set("cache-control", `public, max-age=${SITEMAP_TTL_SECONDS}`);
+      const text = await response.clone().text();
+      await cache.put(key, new Response(text, { status: 200, headers: stored }));
+      /* Second layer: survives this data centre's cache evicting the entry. */
+      memoPut(new URL(request.url).pathname, text, stored);
     } catch (error) {
       /* A cache write must never fail the request. */
     }

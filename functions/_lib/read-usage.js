@@ -104,6 +104,96 @@ export async function recordUsage(env, route, { queries = 0, rowsRead = 0, hits 
   }
 }
 
+/* ---- who is asking -------------------------------------------------------
+   The traffic mix is what tells you whether a read bill is visitors or
+   crawlers. Classification is a cheap regex on the User-Agent; the count is
+   accumulated IN MEMORY and flushed as one UPSERT per family per minute, so
+   measuring the mix cannot itself become the read bill. */
+
+export const TRAFFIC_FAMILIES = ["googlebot", "bingbot", "other-bot", "browser", "none"];
+
+export function classifyUserAgent(ua) {
+  const value = String(ua || "");
+  if (!value) return "none";
+  if (/googlebot|google-inspectiontool|storebot-google|googleother/i.test(value)) return "googlebot";
+  if (/bingbot|bingpreview|adidxbot/i.test(value)) return "bingbot";
+  if (/bot|crawler|spider|slurp|facebookexternalhit|embedly|quora link preview|whatsapp|telegrambot|discordbot|semrush|ahrefs|mj12|dotbot|petalbot|yandex|baidu|sogou|headless|python-requests|curl|wget|go-http-client|okhttp|axios|monitor|uptime|pingdom/i.test(value)) {
+    return "other-bot";
+  }
+  return "browser";
+}
+
+/* day|family -> hits, flushed once a minute. */
+const trafficCounts = new Map();
+let trafficFlushedAt = 0;
+const TRAFFIC_FLUSH_MS = 60 * 1000;
+
+/** Counts one request. No I/O: this is called on every guarded request. */
+export function noteTraffic(ua) {
+  const family = classifyUserAgent(ua);
+  const key = `${today()}|${family}`;
+  trafficCounts.set(key, (trafficCounts.get(key) || 0) + 1);
+  return family;
+}
+
+/**
+ * Writes the accumulated counts, at most once a minute and only when there is
+ * something to write. Called from the middleware's finish path.
+ */
+export async function flushTraffic(env) {
+  if (!trafficCounts.size) return false;
+  if (Date.now() - trafficFlushedAt < TRAFFIC_FLUSH_MS) return false;
+  trafficFlushedAt = Date.now();
+  const pending = [...trafficCounts.entries()];
+  trafficCounts.clear();
+  if (!env || !env.DB) return false;
+  try {
+    /* NO ensureSchema HERE. The traffic table is created by the schema
+       bootstrap; calling the bootstrap from the counting path would put 31
+       statements on every route that flushes. If the table is missing the
+       batch fails and is swallowed, which is the correct trade: measurement
+       never costs the thing it is measuring. */
+    const seed = env.DB.prepare(
+      "INSERT INTO traffic_usage (day, family, hits, last_at) VALUES (?, ?, ?, datetime('now')) " +
+        "ON CONFLICT(day, family) DO UPDATE SET hits = hits + excluded.hits, last_at = datetime('now')"
+    );
+    const statements = [];
+    for (const [key, hits] of pending) {
+      const [day, family] = key.split("|");
+      statements.push(seed.bind(day, family, hits));
+    }
+    /* One batch: adding the traffic mix to the ledger costs ONE D1 call a
+       minute per isolate, not one per request. */
+    await env.DB.batch(statements);
+    return true;
+  } catch (error) {
+    /* A ledger that cannot be written must never fail a request. */
+    return false;
+  }
+}
+
+/** Today's request counts by family, plus the share of each. */
+export async function dailyTraffic(env) {
+  const day = today();
+  const { results } = await env.DB
+    .prepare("SELECT family, hits FROM traffic_usage WHERE day = ? ORDER BY hits DESC")
+    .bind(day)
+    .all();
+  const rows = (results || []).map((row) => ({
+    family: String(row.family || ""),
+    hits: Number(row.hits) || 0
+  }));
+  const total = rows.reduce((sum, r) => sum + r.hits, 0);
+  return {
+    day,
+    total,
+    families: rows.map((r) => ({
+      ...r,
+      percent: total ? Math.round((r.hits / total) * 1000) / 10 : 0
+    }))
+  };
+}
+
 /**
  * Today's total, the split by route, and the projection.
  *

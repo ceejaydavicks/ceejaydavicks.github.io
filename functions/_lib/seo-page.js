@@ -35,6 +35,7 @@ import {
   websiteJsonLd
 } from "./seo.js";
 import {
+  catalogueCategories,
   categoriesOf,
   isShortSeconds,
   readCatalogue,
@@ -48,6 +49,11 @@ import {
 import { absoluteImageUrl, watchMeta } from "./watch-meta.js";
 
 const PLACEHOLDER = "/assets/embed-placeholder.webp";
+
+/* How many server-rendered cards a list page needs. The crawler sees these;
+   the browser replaces the grid with its own paged render, so this is a
+   budget, not a limit on what the page can show. */
+const LIVE_CARDS = 24;
 
 /* The intro paragraph the visitor reads at the bottom of the page. The admin's
    own text always wins; when it is missing the section uses one short, honest
@@ -378,13 +384,16 @@ export async function pageMeta(env, url, catalogue = null) {
 }
 
 export async function renderListHtml(env, url, html) {
-  /* One read of the catalogue per request: the page's cards and its category
-     links come from the same rows. `readCatalogue` is served from the shared
-     snapshot, so this is one edge-cache hit on a warm cache and one D1 read on
-     a cold one — for every visitor and every crawler. */
-  const catalogue = await readCatalogue(env, 600);
+  /* A PAGE OF CARDS, PLUS THE CATEGORY LIST — not the whole catalogue.
+
+     The cards need `LIVE_CARDS` rows. The chips need "what categories exist",
+     which now comes from a DISTINCT read kept in the snapshot rather than
+     being derived from every row. On a cold edge that is 24 rows + 12 tags
+     instead of 423 rows, and on a warm one it is nothing at all. */
+  const catalogue = await readCatalogue(env, LIVE_CARDS);
   const meta = await pageMeta(env, url, catalogue);
-  const categories = categoriesOf(catalogue);
+  const known = await catalogueCategories(env);
+  const categories = known.length ? known : categoriesOf(catalogue);
 
   let out = renderListPage(html, {
     rows: meta.rows,

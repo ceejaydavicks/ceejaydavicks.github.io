@@ -30,7 +30,7 @@ import {
   writeDescriptions,
   writeSettings
 } from "../_lib/db.js";
-import { readCatalogueSnapshot } from "../_lib/catalogue-cache.js";
+import { readCatalogueSnapshot, SETTINGS_ONLY } from "../_lib/catalogue-cache.js";
 import { cachedJson, SETTINGS_CACHE } from "../_lib/edge-cache.js";
 import { cleanText, fail, safeHttpUrl } from "../_lib/http.js";
 import { parseAdSnippet } from "../_lib/ad-code.js";
@@ -71,7 +71,10 @@ export async function onRequestGet({ request, env }) {
     make: async () => {
       let snapshot;
       try {
-        snapshot = await readCatalogueSnapshot(env);
+        /* SETTINGS_ONLY: this route answers from the settings map, so it must
+           not pull the catalogue. Before this it read all 423 videos to return
+           three values, on every cold settings request. */
+        snapshot = await readCatalogueSnapshot(env, { want: SETTINGS_ONLY });
       } catch (error) {
         /* No snapshot and no stale copy: fall back to ONE direct read rather
            than serving an empty settings object (which would blank the Live

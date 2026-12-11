@@ -65,17 +65,57 @@ export async function storeImage(env, key, input, contentType) {
   return { storage: "d1", url: `/api/media/local/${id}`, key: `local/${id}` };
 }
 
-/* Reads a D1-stored image. Returns null (never throws) when there is no row. */
+/* Reads a D1-stored image. Returns null (never throws) when there is no row.
+
+   CACHED IN MEMORY PER DATA CENTRE.
+
+   This is one primary-key read, so it is cheap per row — but it ran for EVERY
+   thumbnail and every video byte on every request, and that was one of the
+   few remaining uncached D1 paths. A page view shows 24 posters; without a
+   cache that is 24 reads that no amount of catalogue caching can absorb.
+
+   Content ids are content hashes, so an entry can never go stale: keyed by the
+   id, it is the same bytes forever. The cap keeps the isolate's memory honest
+   (images are a few KB each); the least recently read entry is dropped first.
+*/
+const imageMemo = new Map();
+const IMAGE_MEMO_MAX = 300;
+const IMAGE_MEMO_MS = 60 * 60 * 1000;
+
+function memoGetImage(id) {
+  const entry = imageMemo.get(id);
+  if (!entry) return null;
+  if (Date.now() - entry.at >= IMAGE_MEMO_MS) {
+    imageMemo.delete(id);
+    return null;
+  }
+  /* Refresh recency so a poster that is actually being viewed stays put. */
+  entry.at = Date.now();
+  return entry.image;
+}
+
+function memoPutImage(id, image) {
+  imageMemo.set(id, { image, at: Date.now() });
+  if (imageMemo.size > IMAGE_MEMO_MAX) {
+    const oldest = [...imageMemo.entries()].sort((a, b) => a[1].at - b[1].at)[0];
+    if (oldest) imageMemo.delete(oldest[0]);
+  }
+}
+
 export async function loadLocalImage(env, id) {
+  const cached = memoGetImage(id);
+  if (cached) return cached;
   try {
     const row = await getStoredMedia(env, id);
     if (!row) return null;
     const bytes = base64ToBytes(row.data);
-    return {
+    const image = {
       bytes,
       contentType: String(row.content_type || "application/octet-stream"),
       size: Number(row.bytes) || bytes.length
     };
+    memoPutImage(id, image);
+    return image;
   } catch (error) {
     return null;
   }
