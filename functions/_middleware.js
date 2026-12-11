@@ -25,7 +25,7 @@ import {
   takeRateLimit
 } from "./_lib/guards.js";
 import { beginBudget, beginMetrics, meteredEnv } from "./_lib/d1-metrics.js";
-import { recordUsage, samplingEnabled } from "./_lib/read-usage.js";
+import { flushTraffic, noteTraffic, recordUsage, samplingEnabled } from "./_lib/read-usage.js";
 import {
   deployVersion,
   versionHtml,
@@ -196,6 +196,42 @@ async function finishMeter(meter, path, response) {
 }
 
 /* Route shapes, not URLs: /watch/61-x and /watch/62-y are the same cost. */
+/* ---- one-minute page memory ---------------------------------------------
+   Cheapest possible protection for the most expensive route: a rendered page
+   is reused for up to a minute inside this data centre. A search or filtered
+   view has its own key (the query string is part of it), so nothing is served
+   across two different pages. */
+const PAGE_MEMO_MS = 60 * 1000;
+const pageMemo = new Map();
+
+function pageMemoKey(path, search) {
+  return search ? `${path}?${search}` : path;
+}
+
+function pageMemoGet(key) {
+  const entry = pageMemo.get(key);
+  if (!entry) return null;
+  if (Date.now() - entry.at >= PAGE_MEMO_MS) {
+    pageMemo.delete(key);
+    return null;
+  }
+  const out = new Response(entry.body, { status: 200, headers: new Headers(entry.headers) });
+  out.headers.set("x-edge-cache", "MEMORY");
+  return out;
+}
+
+function pageMemoPut(key, body, headers, etag) {
+  const copy = new Headers(headers);
+  copy.set("etag", etag);
+  copy.delete("content-length");
+  pageMemo.set(key, { body, headers: copy, at: Date.now() });
+  /* 423 watch pages would otherwise pin ~40 MB. Keep the newest 60. */
+  if (pageMemo.size > 60) {
+    const oldest = [...pageMemo.entries()].sort((a, b) => a[1].at - b[1].at)[0];
+    if (oldest) pageMemo.delete(oldest[0]);
+  }
+}
+
 /* The visitor's address, as Cloudflare reports it. The value is only ever
    hashed (inside guards.js) into a one-minute counter key, never stored. */
 async function clientIp(request) {
@@ -279,6 +315,14 @@ export async function onRequest(context) {
      ------------------------------------------------------------------- */
   const family = guardFamily(path);
   if (family) {
+    /* Who is asking, for the traffic mix on the diagnostics page. This is a
+       regex and a Map increment — no I/O — and the counts are flushed at most
+       once a minute in one batch (see _lib/read-usage.js). `waitUntil` keeps
+       that write off the response path. */
+    noteTraffic(context.request.headers.get("user-agent"));
+    if (context.waitUntil) {
+      context.waitUntil(flushTraffic(context.env).catch(() => {}));
+    }
     const decision = await takeRateLimit(await clientIp(context.request), family);
     if (!decision.allowed) return rateLimited(decision.retryAfter);
   }
@@ -463,7 +507,23 @@ export async function onRequest(context) {
 
   /* HTML: revalidate on every request, and ship asset URLs that are unique to
      this deployment. Keeping the HTML uncached is what makes a new deploy
-     visible immediately; the version query is what makes the new assets load. */
+     visible immediately; the version query is what makes the new assets load.
+
+     A rendered page is nonetheless the most expensive thing here — a watch
+     page builds its own head, its card grid and its related grid — and a
+     crawler walking all 423 of them pays for every render. The finished body
+     therefore goes into a one-minute in-memory map per data centre. It is
+     keyed by path, so it is exactly as cacheable as the page: one copy per
+     address. A write bumps the content version and the key moves, and a deploy
+     changes ASSET_VERSION, so neither can serve a stale page.
+     `no-cache` still reaches the browser: only the isolate keeps a copy. */
+  const memoKey = pageMemoKey(path, url.search);
+  const memoHit = pageMemoGet(memoKey);
+  if (memoHit) {
+    await finishMeter(meter, path, memoHit);
+    return memoHit;
+  }
+
   let html;
   try {
     html = await response.clone().text();
@@ -513,6 +573,9 @@ export async function onRequest(context) {
     statusText: response.statusText,
     headers
   });
+  /* Only a clean 200 is worth remembering. A 404 or a 5xx must be retried
+     immediately, not pinned for a minute. */
+  if (response.status === 200) pageMemoPut(memoKey, body, headers, etag);
   await finishMeter(meter, path, htmlResponse);
   /* Remember a good page so a D1 limit failure can still serve it. */
   if (htmlResponse.status === 200) await rememberGoodResponse(path, htmlResponse);

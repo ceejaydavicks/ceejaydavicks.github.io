@@ -77,6 +77,35 @@ export async function readCategoryDescriptions(env) {
    the chips use: trimmed, de-duplicated case-insensitively, first letter
    capitalised, "All"/"Shorts"/"Movies" reserved. Sorted with numbers first,
    then alphabetically. */
+/* The category list on its own, from the snapshot's DISTINCT read.
+   This is what lets a cold page render its chips without pulling the whole
+   catalogue: the chips are a property of "what categories exist", not of the
+   24 cards on the page. */
+export async function catalogueCategories(env) {
+  try {
+    const snapshot = await readCatalogueSnapshot(env, { withSettings: false, want: 1 });
+    if (Array.isArray(snapshot.categories) && snapshot.categories.length) {
+      return normalizeCategories(snapshot.categories);
+    }
+  } catch (error) {
+    /* Fall through to an empty list; the page still renders. */
+  }
+  return [];
+}
+
+export function normalizeCategories(values) {
+  const reserved = /^(all|shorts|movies)$/i;
+  const unique = new Map();
+  for (const raw of values || []) {
+    const value = String(raw || "").trim();
+    if (!value || reserved.test(value)) continue;
+    const key = value.toLowerCase();
+    if (unique.has(key)) continue;
+    unique.set(key, value.charAt(0).toUpperCase() + value.slice(1));
+  }
+  return sortCategories([...unique.values()]);
+}
+
 export function categoriesOf(rows) {
   const reserved = /^(all|shorts|movies)$/i;
   const unique = new Map();
@@ -90,7 +119,11 @@ export function categoriesOf(rows) {
       unique.set(key, value.charAt(0).toUpperCase() + value.slice(1));
     }
   }
-  return [...unique.values()].sort((a, b) => {
+  return sortCategories([...unique.values()]);
+}
+
+function sortCategories(values) {
+  return values.sort((a, b) => {
     const aNumber = /^[0-9]/.test(a);
     const bNumber = /^[0-9]/.test(b);
     if (aNumber !== bNumber) return aNumber ? -1 : 1;
@@ -139,7 +172,10 @@ export function rowsForCategory(rows, category) {
 export async function readCatalogue(env, limit = 400) {
   try {
     const wanted = Math.max(1, Math.min(2000, Math.round(limit)));
-    const snapshot = await readCatalogueSnapshot(env, { withSettings: false });
+    /* The snapshot is asked for `wanted` rows, not for everything: a page that
+       renders 24 cards should not make the server read 423 rows on a cold
+       edge. The cache still fills with the full copy when a route needs it. */
+    const snapshot = await readCatalogueSnapshot(env, { withSettings: false, want: wanted });
     return (snapshot.rows || []).slice(0, wanted);
   } catch (error) {
     return [];

@@ -111,6 +111,16 @@ const SCHEMA = [
     hits INTEGER NOT NULL DEFAULT 0,
     last_at TEXT NOT NULL DEFAULT (datetime('now')),
     PRIMARY KEY (day, route)
+  )`,
+  /* Requests per day, split by what asked: a browser, Googlebot, another
+     crawler, or the site's own scripts. A read bill with no traffic mix in it
+     is a number you cannot act on. */
+  `CREATE TABLE IF NOT EXISTS traffic_usage (
+    day TEXT NOT NULL,
+    family TEXT NOT NULL,
+    hits INTEGER NOT NULL DEFAULT 0,
+    last_at TEXT NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY (day, family)
   )`
 ];
 
@@ -1077,6 +1087,72 @@ export async function readCatalogueVersion(env, { fresh = false } = {}) {
    cache entry the write is about to invalidate, never at the one it just
    filled. A failure here must not block the write itself — the worst case is
    that a page keeps a copy for the length of the edge cache. */
+/* THE CATEGORY LIST, WRITTEN ON CHANGE.
+
+   The page's category chips need "which categories exist". Reading that from
+   `videos` costs one D1 row per index entry even with a covering index on
+   `tag`, which made it the third read in every cold page render.
+
+   So it is computed whenever the catalogue CHANGES (a write already knows it
+   is touching the data) and stored as ONE settings row. Reading it afterwards
+   is a primary-key lookup on `settings`: one row, every time. A brand-new
+   database with no row yet falls back to the DISTINCT scan until the next
+   write fills it. */
+const CATEGORY_LIST_KEY = "category_list";
+
+/* The number of published videos, kept the same way and for the same reason:
+   a page of 24 cards needs to tell the client how many there are, and reading
+   that from `videos` is a full-table COUNT. Written on every catalogue change,
+   read as part of the settings map that every request already loads. */
+const VIDEO_TOTAL_KEY = "video_total";
+
+/** Recomputes and stores the category list and the published count.
+ *  Best effort: a failure here only costs the next reader one extra scan. */
+export async function refreshCategoryList(env) {
+  try {
+    const { results } = await env.DB
+      .prepare("SELECT DISTINCT tag FROM videos WHERE tag <> '' ORDER BY tag")
+      .all();
+    const tags = (results || []).map((row) => String(row.tag || "").trim()).filter(Boolean);
+    const seed = env.DB.prepare(
+      "INSERT INTO settings (key, value, updated_at) VALUES (?, ?, datetime('now')) " +
+        "ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')"
+    );
+    const countRow = await env.DB
+      .prepare("SELECT COUNT(*) AS total FROM videos WHERE video_url <> '' OR embed_url <> '' OR embed_post <> ''")
+      .first();
+    /* One batch, on a WRITE: the read side then never has to count. */
+    await env.DB.batch([
+      seed.bind(CATEGORY_LIST_KEY, JSON.stringify(tags)),
+      seed.bind(VIDEO_TOTAL_KEY, String(Number((countRow && countRow.total) || 0)))
+    ]);
+    return tags;
+  } catch (error) {
+    return null;
+  }
+}
+
+/** The stored published count, or 0 when it has never been written. */
+export function storedVideoTotal(map) {
+  const value = Number(map && map[VIDEO_TOTAL_KEY]);
+  return Number.isFinite(value) && value > 0 ? Math.trunc(value) : 0;
+}
+
+/** The stored category list, or null when it has never been written. */
+export async function readCategoryList(env) {
+  try {
+    const row = await env.DB
+      .prepare("SELECT value FROM settings WHERE key = ?")
+      .bind(CATEGORY_LIST_KEY)
+      .first();
+    if (!row) return null;
+    const parsed = JSON.parse(String(row.value || "[]"));
+    return Array.isArray(parsed) ? parsed.map(String) : null;
+  } catch (error) {
+    return null;
+  }
+}
+
 export async function bumpCatalogueVersion(env) {
   /* The cached version must go BEFORE the new one is written, and it must go
      even if the write below fails: a cache holding the old number while the
@@ -1100,6 +1176,9 @@ export async function bumpCatalogueVersion(env) {
       )
       .bind(CATALOGUE_VERSION_KEY)
       .run();
+    /* The catalogue just changed, so the stored category list is stale. This
+       is the only place it needs recomputing, and it costs one write. */
+    await refreshCategoryList(env);
     /* One more clear after the write: another isolate may have re-cached the
        previous number between the delete above and this run(). */
     forgetCachedVersion();

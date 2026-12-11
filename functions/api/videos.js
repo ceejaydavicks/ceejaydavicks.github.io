@@ -127,7 +127,15 @@ export async function onRequestGet(context) {
      home page, the watch page, the sitemaps and settings. */
   let snapshot;
   try {
-    snapshot = await readCatalogueSnapshot(env, { withSettings: false });
+    /* Ask for one page, not the whole table. `offset + limit` rows is enough
+       to answer this request, and on a cold edge that turns a 423-row read into
+       a 25-row one. The full snapshot is still what gets cached by the routes
+       that need it (sitemaps, the browser's shuffle). */
+    snapshot = await readCatalogueSnapshot(env, {
+      withSettings: false,
+      want: limit,
+      offset
+    });
   } catch (error) {
     /* D1 refused and there is no stale copy: an empty body would tell the
        browser the site has no videos. Say so plainly and let the client retry
@@ -139,7 +147,12 @@ export async function onRequestGet(context) {
 
   const rows = snapshot.rows || [];
   const total = Number(snapshot.total) || rows.length;
-  const page = rows.slice(offset, offset + limit).map(cardOf);
+  /* The snapshot may already have been read AT this offset (a narrow read), in
+     which case rows start at the page the caller asked for. A full snapshot
+     starts at 0 and is sliced here. Checking the first row's position is
+     cheaper and clearer than tracking which mode produced this snapshot. */
+  const alreadyOffset = snapshot.offset === offset;
+  const page = (alreadyOffset ? rows.slice(0, limit) : rows.slice(offset, offset + limit)).map(cardOf);
   const body = JSON.stringify({
     videos: page,
     total,
@@ -168,7 +181,11 @@ export async function onRequestGet(context) {
   if (!snapshot.stale && cache) {
     try {
       const hit = await cache.match(key);
-      if (hit) return hit;
+      if (hit) {
+        const out = new Response(hit.body, hit);
+        out.headers.set("x-edge-cache", "HIT");
+        return out;
+      }
     } catch (error) {
       /* An unreadable cache must never fail the request. */
     }
@@ -180,6 +197,10 @@ export async function onRequestGet(context) {
       "content-type": "application/json; charset=utf-8",
       "cache-control": snapshot.stale ? "no-store" : FEED_CACHE,
       etag,
+      /* Where this body came from: MEMORY (this data centre's isolate),
+         HIT (this data centre's Cache API), MISS (D1 was read). Named so a
+         curl shows whether the cache is doing its job. */
+      "x-edge-cache": snapshot.stale ? "STALE" : snapshot.edge || "MISS",
       "x-content-type-options": "nosniff"
     }
   });
