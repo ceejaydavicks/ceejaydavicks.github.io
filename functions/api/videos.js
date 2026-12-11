@@ -41,7 +41,7 @@ import {
   insertVideo,
   listVideos
 } from "../_lib/db.js";
-import { cacheApi, FEED_CACHE } from "../_lib/edge-cache.js";
+import { bodyEtag, cacheApi, FEED_CACHE, ifNoneMatchMatches } from "../_lib/edge-cache.js";
 import { fail, methodNotAllowed, toInt } from "../_lib/http.js";
 import { validateVideoInput } from "../_lib/validate.js";
 
@@ -161,12 +161,28 @@ export async function onRequestGet(context) {
     hasMore: offset + page.length < total
   });
 
-  /* The version is the validator: the body is a pure function of it, so a
-     revalidation can be answered without touching D1 or even re-rendering. */
-  const etag = `W/"feed-${snapshot.version}-${limit}-${offset}-${snapshot.stale ? "s" : "f"}"`;
+  /* THE VALIDATOR MUST FOLLOW THE BODY, NOT THE CONTENT VERSION.
+
+     This used to be `W/"feed-<version>-<limit>-<offset>-<stale>"`, which is a
+     function of what was ASKED FOR and of a version that only changes when a
+     video is added, removed or edited — not of what was SERVED. So when a bug
+     in the catalogue snapshot was fixed, the body changed from 24 videos to
+     all 424 while the version stayed at 88 and the ETag stayed byte-identical.
+     Every returning visitor sent If-None-Match, got `304 Not Modified`, and
+     kept the broken 24-video list in their browser indefinitely: the fix was
+     live on the server and invisible to the people who had already seen the
+     bug.
+
+     A validator has to change whenever the bytes change. The edge stores this
+     exact body under this exact URL (see the cache write below), so hashing
+     140 KB is one pass over memory already in hand, and it buys a correctness
+     guarantee that no future deploy can quietly break again. */
+  const etag = bodyEtag(body);
   const cache = cacheApi();
 
-  if (request.headers.get("if-none-match") === etag) {
+  /* Compare weakly, so `W/"x"`, `"x"` and a comma-separated list all match —
+     the same rule _lib/edge-cache.js already applies to every other endpoint. */
+  if (ifNoneMatchMatches(request.headers.get("if-none-match"), etag)) {
     return new Response(null, {
       status: 304,
       headers: {
