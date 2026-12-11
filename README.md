@@ -496,7 +496,7 @@ dark overlay on a first visit: the logo, the required adult-content notice, an
 | `schema.sql` | The same schema as `db.js`, for `wrangler d1 execute`. |
 | `wrangler.toml` | Notes for local development. It is deliberately **not** a Pages config file: setting `pages_build_output_dir` would make it the source of truth and stop the dashboard's D1/R2 bindings from being applied (the header comment explains both modes). |
 | `SETUP.md` | Step-by-step setup: D1, R2, secrets, @BotFather, webhook. |
-| `worker/` | A verbatim copy of the AfterDark standalone Worker (KV-based, separate app), ready to deploy with your own KV + secrets — see `worker/SETUP.md`. Not part of this site build. |
+| `worker/` | The AfterDark standalone Worker (KV-based, separate app), copied from upstream and patched here to cut its Workers KV read cost from 847 to 425 reads per feed build — see `worker/README.md` for the exact divergence and `worker/SETUP.md` for the quota arithmetic. Not part of this site build. |
 
 Nothing in the front end ever receives a secret: the browser only talks to
 `/api/*`, and the password, bot token and session key stay in Cloudflare's

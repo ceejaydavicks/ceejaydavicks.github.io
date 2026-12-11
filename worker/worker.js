@@ -58,12 +58,18 @@
  *   Var     SITE_URL              your site's origin (e.g. https://rawclips.
  *                                 pages.dev) — /admin turns it into a link to
  *                                 the dashboard.
- *   Var     FEED_MEMO_MS          KV-read memo window for the public feed and
- *                                 proxied media, in ms (default 60000; 0 turns
- *                                 it off). Publishes, deletes and re-paste
- *                                 repairs invalidate the memo immediately
- *                                 either way — the TTL only caps unrelated
- *                                 drift like view counts.
+ *   Var     FEED_MEMO_MS          How long an isolate holds the feed build tag
+ *                                 in memory before re-reading it, in ms
+ *                                 (default 60000; 0 turns the memo off). This
+ *                                 is the ONLY KV read a warm request makes.
+ *                                 Publishes, deletes and re-paste repairs move
+ *                                 the tag immediately either way.
+ *   Var     FEED_CACHE_TTL_SEC    How long a colo keeps a built feed, in
+ *                                 seconds (default 3600). This is the knob
+ *                                 that controls the KV bill: builds/day =
+ *                                 colos x (86400 / this). The free tier cannot
+ *                                 fund a 60-second feed (that is 3.66M reads a
+ *                                 day); 1 h costs ~34k/day, 30 min ~65k/day.
  *   Var     ALLOWED_CHANNEL_IDS   comma-separated channel IDs whose posts are
  *                                 auto-published when the bot is a channel admin.
  *                                 The -100 supergroup prefix is optional — a bare
@@ -145,6 +151,7 @@ async function writeVideoRecord(env, id, record) {
     JSON.stringify(record),
     record && record.tooLarge ? { expirationTtl: OVERSIZE_KEEP_SECONDS } : undefined,
   )
+  forgetThumb(typeof caches === 'undefined' ? null : caches, id)
 }
 const MAX_INDEX = 500
 const FILE_PATH_TTL_MS = 50 * 60 * 1000 // Telegram file paths last >= 1 hour
@@ -218,7 +225,7 @@ export default {
     }
 
     if (pathname === '/api/videos' && request.method === 'GET') {
-      return handleFeed(env, url.origin)
+      return handleFeed(env, url.origin, ctx)
     }
 
     // CORS preflight for the public /api/ endpoints (the site POSTs a JSON
@@ -268,41 +275,118 @@ const PUBLIC_API_CORS = {
 }
 
 /**
- * KV bills every get() against the daily quota (100k free) even when the edge
- * answers from cache, and this Worker's public paths were read-hungry by
- * design: one /api/videos page view = index + one record + one view counter
- * per catalogue video (~500 reads at 250 videos), every proxied thumbnail or
- * byte-range seek = one more. So both public read paths memoize in-isolate
- * for 60 seconds — the exact freshness the feed's `Cache-Control` already
- * promises visitors — and `markCatalogChanged` (which every publish, delete,
- * bulk edit, rename and re-paste repair already runs through) bumps the
- * generation, so a change flips the very next request. Admin, bot and
- * internal reads stay un-memoized: the owner always sees live data.
+ * KV bills every get() against the daily quota (100k free) — including the
+ * 60-second "hot" cache it keeps at the edge, and including reads of keys that
+ * do not exist. This Worker's public read paths were read-hungry by design:
+ * one /api/videos build = the index + one record + one view counter per
+ * catalogue video (2N+1 reads, ~847 at 423 videos), and every proxied
+ * thumbnail or byte-range seek added one more.
+ *
+ * The old design memoised the feed in a module-level Map for 60 s. That is
+ * not a cache worth having: an isolate is recycled in seconds and there are
+ * many per colo, so a 423-video feed was rebuilt almost every time and the
+ * daily quota ran out mid-day ("KV get() limit exceeded for the day"), which
+ * this codebase swallows — thumbnails 404 and the feed renders empty while
+ * /health still says ok.
+ *
+ * Two caches now sit in front of KV, and neither depends on an isolate
+ * staying alive:
+ *
+ *   1. `caches.default` (per colo, shared by every isolate in it). The built
+ *      feed is stored under a key that includes a build tag, so a publish can
+ *      retire it instantly by moving the tag. THIS is the cache that makes a
+ *      warm request free — a cold isolate now costs one `match()` (no KV read
+ *      at all), not 847.
+ *   2. The build tag itself is a short string held in isolate memory for
+ *      `memoTtl` and only re-read from KV when that expires (one read).
+ *
+ * Freshness: the tag lives `FEED_CACHE_TTL_SEC` (default 1 h) at the edge, so
+ * a change made by ANOTHER colo's isolate is picked up when that entry ages
+ * out — 1 h, not 60 s. Locally, `markCatalogChanged` (every publish, delete,
+ * bulk edit, rename and repair runs through it) rotates the tag immediately,
+ * so the owner never waits. This is a deliberate trade: at a steady 60 s the
+ * rebuild alone is ~3.66M reads/day, far past the quota, so the feed cannot
+ * be second-fresh and free. A publish is visible to the publishing colo at
+ * once and to the world within an hour; the site's own mirror runs every ten
+ * minutes and carries publish news anyway.
+ *
+ * Admin, bot and internal reads stay un-memoised: the owner always sees live
+ * data.
  */
-const FEED_MEMO_MS = 60_000
+const FEED_MEMO_MS = 60_000            // in-isolate hold on the build tag
+const FEED_CACHE_TTL_SEC = 3_600       // how long a colo keeps a built feed
+const FEED_CACHE_NAME = 'https://feed-cache.internal'
+/* The build tag: a short string that every colo's cache key includes. Moving
+   it retires every colo's copy at once, so a publish is never served stale
+   from the cache it just invalidated. */
+const FEED_TAG_KEY = 'feed:tag'
 
-function feedMemo(env) {
-  let m = env.__memo
-  if (!m) {
-    const configured = Number(env.FEED_MEMO_MS)
-    m = {
-      ttl: Number.isFinite(configured) && configured >= 0 ? configured : FEED_MEMO_MS,
-      gen: 0,
-      feedBody: '', feedAt: 0, feedGen: -1, feedOrigin: '',
-      recs: new Map(), recsAt: 0, recsGen: -1,
-    }
-    try {
-      Object.defineProperty(env, '__memo', { value: m, writable: true, configurable: true })
-    } catch {
-      // A frozen env just means no memo — every path below is still correct.
-    }
-  }
-  return m
+function toSeconds(value, fallback) {
+  const n = Number(value)
+  return Number.isFinite(n) && n >= 0 ? n : fallback
 }
 
+/* Per-isolate state, in MODULE scope. The old version hung this off `env`,
+   which is not guaranteed to be the same object between requests — so the
+   memo could be silently reset on every request and never memoise anything.
+   Module scope lasts exactly as long as the isolate, which is the lifetime a
+   memo wants. `tag` is the build tag currently believed current and `tagAt`
+   when it was learned; `recs` is the media memo (its unchanged job: stop a
+   probe flood from costing one read per request). */
+let MEMO = null
+
+function feedMemo(env) {
+  if (!MEMO) {
+    MEMO = {
+      ttl: toSeconds(env.FEED_MEMO_MS, FEED_MEMO_MS),
+      cacheTtl: toSeconds(env.FEED_CACHE_TTL_SEC, FEED_CACHE_TTL_SEC),
+      gen: 0,
+      tag: '', tagAt: 0,
+      recs: new Map(), recsAt: 0, recsGen: -1,
+    }
+  }
+  MEMO.ttl = toSeconds(env.FEED_MEMO_MS, FEED_MEMO_MS)
+  MEMO.cacheTtl = toSeconds(env.FEED_CACHE_TTL_SEC, FEED_CACHE_TTL_SEC)
+  return MEMO
+}
+
+/** A publish/delete/edit: retire this isolate's idea of the tag at once. */
 function bumpFeedMemo(env) {
-  const m = env.__memo
-  if (m) m.gen += 1
+  if (!MEMO) return
+  MEMO.gen += 1
+  MEMO.tag = ''
+  MEMO.tagAt = 0
+}
+
+/* Part of the composed build tag. The generation counter is bumped whenever
+   this isolate learns the catalogue changed, so a local publish also misses
+   the colo entry it just built (the KV tag write covers every other colo). */
+function isolatedToken(m) {
+  return `t${m.gen}`
+}
+
+/**
+ * The current build tag, from isolate memory when it is still fresh. One KV
+ * read per isolate per `ttl`, not one per request.
+ */
+async function feedBuildTag(env) {
+  const m = feedMemo(env)
+  const now = Date.now()
+  if (m.tag && now - m.tagAt < m.ttl) return m.tag
+  let raw = ''
+  try {
+    raw = String((await env.VIDEOS.get(FEED_TAG_KEY)) || '')
+  } catch {
+    raw = ''
+  }
+  // No tag stored (fresh namespace or a failed read) — fall back to something
+  // stable so the cache can still work, and never mistake it for a fresh one.
+  if (!raw) raw = 'seed'
+  // Store the COMPOSED value: the fast path in handleFeed looks the cache up
+  // with `m.tag`, so it must be the exact string the build stored under.
+  m.tag = `${raw}.${isolatedToken(m)}`
+  m.tagAt = now
+  return m.tag
 }
 
 /** readVideo with a short public-use TTL; negative results count too. */
@@ -322,23 +406,41 @@ async function readVideoMemo(env, id) {
   return record
 }
 
-async function handleFeed(env, origin) {
-  const m = feedMemo(env)
-  if (m.ttl > 0 && m.feedBody && m.feedGen === m.gen && m.feedOrigin === origin && Date.now() - m.feedAt < m.ttl) {
-    return new Response(m.feedBody, {
-      headers: {
-        'Content-Type': 'application/json; charset=utf-8',
-        'Access-Control-Allow-Origin': '*',
-        'Cache-Control': 'public, max-age=60',
-        'X-Feed-Cache': 'hit',
-      },
-    })
+/**
+ * Read N records in ONE call. KV bills per key either way, but `get([keys])`
+ * is a single external operation (one round trip, and it stays inside the
+ * 1,000-operations-per-invocation limit), which matters a great deal at 423
+ * keys. Chunked at 100 — the documented maximum for a bulk get.
+ */
+async function readVideos(env, ids) {
+  const out = []
+  for (let i = 0; i < ids.length; i += 100) {
+    const chunk = ids.slice(i, i + 100)
+    try {
+      if (typeof env.VIDEOS.get !== 'function') break
+      const values = await env.VIDEOS.get(chunk.map((id) => `v:${id}`), { type: 'text' })
+      // A bulk get answers a Map<key, value>; anything missing is null.
+      for (const id of chunk) {
+        const raw = values instanceof Map ? values.get(`v:${id}`) : values?.[`v:${id}`]
+        out.push(raw ? JSON.parse(raw) : null)
+      }
+    } catch {
+      // Bulk unsupported or failed: fall back to the per-key path so a feed is
+      // still served (correctness first, cost second).
+      for (const id of chunk) out.push(await readVideo(env, id))
+    }
   }
+  return out
+}
+
+/**
+ * Build the feed body: TWO bulk reads for the whole catalogue (records, then
+ * the view counters), no per-video request. Returns { body, views }.
+ */
+async function buildFeedBody(env, origin) {
   const ids = await readIndex(env)
-  const [records, counts] = await Promise.all([
-    Promise.all(ids.map((id) => readVideo(env, id))),
-    Promise.all(ids.map((id) => readViewCount(env, id))),
-  ])
+  const records = await readVideos(env, ids)
+  const counts = await readViewCounts(env, ids)
   const viewsById = new Map(ids.map((id, index) => [id, counts[index] || 0]))
   const videos = records
     .filter((v) => v && !v.tooLarge)
@@ -387,18 +489,82 @@ async function handleFeed(env, origin) {
           : null,
       }
     })
-  const feedBody = JSON.stringify({ videos })
-  if (m.ttl > 0) {
-    m.feedBody = feedBody
-    m.feedAt = Date.now()
-    m.feedGen = m.gen
-    m.feedOrigin = origin
+  return { body: JSON.stringify({ videos }), views: viewsById }
+}
+
+/**
+ * Serve /api/videos from the colo cache; build it only on a miss.
+ *
+ * The cache key carries the build tag, so a publish retires the old entry by
+ * moving the tag rather than by deleting (a per-colo delete would only reach
+ * the colo doing the publish). `Cache-Control` must be a STORABLE value:
+ * storing a response that says `no-cache` makes `match()` return something
+ * that looks stale forever, which is exactly the bug that made the site's
+ * sitemap cache never hit once.
+ */
+async function handleFeed(env, origin, ctx) {
+  const m = feedMemo(env)
+  const cache = typeof caches !== 'undefined' && caches.default ? caches.default : null
+  const keyFor = (tag) =>
+    `${FEED_CACHE_NAME}/api/videos?origin=${encodeURIComponent(origin)}&tag=${encodeURIComponent(tag)}`
+
+  // Fast path FIRST, before the tag is refreshed: while the tag is still
+  // fresh in isolate memory this path touches neither KV nor the cache, and
+  // it is the path a warm colo takes for every request.
+  if (cache && m.tag) {
+    try {
+      const hit = await cache.match(keyFor(m.tag))
+      if (hit) return feedResponse(await hit.text(), 'hit', m.cacheTtl)
+    } catch {
+      /* a cache failure must never break the feed */
+    }
   }
-  return new Response(feedBody, {
+
+  const tag = await feedBuildTag(env)
+  if (cache) {
+    try {
+      const hit = await cache.match(keyFor(tag))
+      if (hit) return feedResponse(await hit.text(), 'hit', m.cacheTtl)
+    } catch {
+      /* fall through to a build */
+    }
+  }
+
+  const built = await buildFeedBody(env, origin)
+  const key = keyFor(tag)
+
+  if (cache && m.cacheTtl > 0) {
+    try {
+      const put = cache.put(
+        key,
+        new Response(built.body, {
+          headers: {
+            'Content-Type': 'application/json; charset=utf-8',
+            // STORABLE, not `no-cache`: see the note above.
+            'Cache-Control': `public, max-age=${Math.floor(m.cacheTtl)}`,
+          },
+        }),
+      )
+      if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(put)
+      else await put
+    } catch {
+      /* best effort */
+    }
+  }
+
+  return feedResponse(built.body, 'miss', m.cacheTtl)
+}
+
+function feedResponse(body, status, ttl) {
+  return new Response(body, {
     headers: {
       'Content-Type': 'application/json; charset=utf-8',
       'Access-Control-Allow-Origin': '*',
-      'Cache-Control': 'public, max-age=60',
+      // Visitors may hold it for a minute, as before. The colo copy is the
+      // `s-maxage` — ignored for a Worker-generated response by the CDN, but
+      // read back by `caches.default`, which is the cache that matters here.
+      'Cache-Control': `public, max-age=60, s-maxage=${Math.floor(ttl)}`,
+      'X-Feed-Cache': status,
     },
   })
 }
@@ -417,12 +583,105 @@ async function handleFeed(env, origin) {
 const VIEW_DEDUPE_TTL_SEC = 24 * 60 * 60
 const VIEW_ANON_WINDOW_MS = 10 * 60 * 1000 // no session id: still not unlimited
 
+/**
+ * One KV read answers the whole counter map, instead of one per video.
+ *
+ * The old shape (`views:<id>`, one key per video) was the single biggest KV
+ * cost in the account: the feed asked for EVERY video's counter on every
+ * build, and a video nobody has watched yet has no key at all — a miss is
+ * billed like a hit ("all operations incur charges, including fetches for
+ * non-existent keys"). That is why the dashboard showed roughly one "not
+ * found" per "cold read": half of all paid reads were spent learning that a
+ * counter does not exist.
+ *
+ * `views` is now ONE key holding a JSON object of the counters that exist, so
+ * a feed build reads it once, and never pays for the videos with no views.
+ * Rows written by older deploys (`views:<id>`) are still honoured as a
+ * fallback, so existing counts are not lost.
+ */
+const VIEWS_ALL_KEY = 'views:all'
+const VIEWS_ALL_MAX = 5000
+
 async function readViewCount(env, id) {
+  try {
+    const raw = await env.VIDEOS.get(VIEWS_ALL_KEY)
+    const all = raw ? JSON.parse(raw) : null
+    if (all && typeof all === 'object') return Number(all[id]) || 0
+  } catch {
+    /* fall through to the legacy key */
+  }
   try {
     return Number(await env.VIDEOS.get(`views:${id}`)) || 0
   } catch {
     return 0
   }
+}
+
+/**
+ * The counters for a whole page of ids, from ONE read. Missing ids are 0 and
+ * cost nothing — the point of the change.
+ *
+ * The first build after this deploys finds no `views:all` yet and has to read
+ * the old per-video keys once. It then WRITES the map, so the fallback is a
+ * one-time migration rather than a permanent second cost — the trap the first
+ * version of this fell into (it re-read `views:all` once per video, turning a
+ * 425-read build into 1,272).
+ */
+async function readViewCounts(env, ids) {
+  let all = null
+  try {
+    const raw = await env.VIDEOS.get(VIEWS_ALL_KEY)
+    all = raw ? JSON.parse(raw) : null
+  } catch {
+    all = null
+  }
+  if (all && typeof all === 'object') return ids.map((id) => Number(all[id]) || 0)
+
+  // One-time migration: bulk-read the legacy per-video keys, then store the
+  // map so no later build pays for this again.
+  const migrated = {}
+  try {
+    const values = await env.VIDEOS.get(ids.map((id) => `views:${id}`), { type: 'text' })
+    for (const id of ids) {
+      const raw = values instanceof Map ? values.get(`views:${id}`) : values?.[`views:${id}`]
+      const n = Number(raw)
+      if (Number.isFinite(n) && n > 0) migrated[id] = n
+    }
+  } catch {
+    /* a failed migration read just means zeros until the next build */
+  }
+  try {
+    await writeViewCounts(env, migrated)
+  } catch {
+    /* best effort */
+  }
+  return ids.map((id) => Number(migrated[id]) || 0)
+}
+
+/** Write the whole counter map back. Last write wins; that is fine for a
+    dashboard metric and it is one write, not one per view. */
+async function writeViewCounts(env, all) {
+  const trimmed = {}
+  for (const key of Object.keys(all).slice(-VIEWS_ALL_MAX)) trimmed[key] = all[key]
+  await env.VIDEOS.put(VIEWS_ALL_KEY, JSON.stringify(trimmed))
+  return trimmed
+}
+
+/** Read-modify-write of one counter, on the single map key. */
+async function bumpViewCount(env, id) {
+  let all = {}
+  try {
+    const raw = await env.VIDEOS.get(VIEWS_ALL_KEY)
+    const parsed = raw ? JSON.parse(raw) : null
+    if (parsed && typeof parsed === 'object') all = parsed
+  } catch {
+    all = {}
+  }
+  const legacy = Number(all[id]) || 0
+  // A counter that only exists under the old key seeds the map on first touch.
+  all[id] = legacy > 0 ? legacy + 1 : (await readViewCount(env, id)) + 1
+  await writeViewCounts(env, all)
+  return all[id]
 }
 
 /** Counts one view; returns { counted, views }. */
@@ -440,8 +699,8 @@ async function registerView(env, id, rawSession) {
   } catch {
     /* a failed marker read counts as "not seen" — the put below still dedupes later */
   }
-  const views = (await readViewCount(env, id)) + 1
-  await env.VIDEOS.put(`views:${id}`, String(views))
+  // One write to the counter map, not a read + a write of a per-video key.
+  const views = await bumpViewCount(env, id)
   const ttl = marker.includes(':anon:')
     ? Math.ceil(VIEW_ANON_WINDOW_MS / 1000) + 60
     : VIEW_DEDUPE_TTL_SEC
@@ -808,9 +1067,27 @@ async function scheduleRebuild(env) {
   return 'dispatched'
 }
 
-/** Record a catalogue change; safe to await, cheap when disabled. */
+/**
+ * Record a catalogue change. Retiring the cached feed is the part that used to
+ * be missing: bumping an in-isolate counter only ever invalidated the isolate
+ * that made the change, while every other isolate — and the colo cache — kept
+ * serving the old body. Writing a new tag fixes that for every colo, and costs
+ * one KV write (a write is 10x a read, so this is done on writes only, never
+ * on reads).
+ */
 async function markCatalogChanged(env) {
   bumpFeedMemo(env)
+  try {
+    const tag = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`
+    await env.VIDEOS.put(FEED_TAG_KEY, tag)
+    if (MEMO) {
+      // Store the COMPOSED tag — the exact string the cache key is built from.
+      MEMO.tag = `${tag}.${isolatedToken(MEMO)}`
+      MEMO.tagAt = Date.now()
+    }
+  } catch {
+    /* a failed tag write only means the old copy lingers for its TTL */
+  }
   try {
     return await scheduleRebuild(env)
   } catch {
@@ -917,9 +1194,11 @@ async function handleAdmin(request, env, url) {
     await reconcileIndex(env)
     await drainQueuedRebuild(env)
     const ids = await readIndex(env)
+    // Bulk reads: the dashboard used to cost 2N+1 KV reads every time it was
+    // opened, which is why leaving /admin/ open burned a day's quota.
     const [records, counts] = await Promise.all([
-      Promise.all(ids.map((id) => readVideo(env, id))),
-      Promise.all(ids.map((id) => readViewCount(env, id))),
+      readVideos(env, ids),
+      readViewCounts(env, ids),
     ])
     const viewsById = new Map(ids.map((id, index) => [id, counts[index] || 0]))
     const list = records.filter(Boolean)
@@ -1208,7 +1487,44 @@ function mediaStreamUrl(video, origin) {
     : null
 }
 
+/**
+ * Thumbnails are the other paid path, and the worse one for a crawler: the
+ * sitemap lists every video, so a sweep asks for ~423 DISTINCT poster URLs —
+ * the one access pattern no cache can help with if the answer is not stored.
+ * `Cache-Control: max-age=86400` was only ever a promise to the browser; the
+ * Worker never put the bytes in the colo cache, so every fresh isolate paid
+ * one KV read (and one Telegram fetch) per poster, per crawler, per day.
+ *
+ * A poster is immutable for a given record — the id never changes and a
+ * re-paste only ever adds a record — so it is safe to keep for a day (30 days
+ * at the edge) and to serve without touching KV at all. Videos are NOT cached
+ * this way: they are range-requested and can be large, and a partial range
+ * stored under the whole-object key would corrupt playback.
+ */
+const THUMB_CACHE_NAME = 'https://thumb-cache.internal'
+const THUMB_CACHE_TTL_SEC = 2_592_000 // 30 days
+
 async function handleMedia(env, id, kind, request) {
+  const cache = typeof caches !== 'undefined' && caches.default ? caches.default : null
+  const cacheable = kind === 'thumb' && !request.headers.get('range')
+  const cacheKey = `${THUMB_CACHE_NAME}/api/videos/${id}/${kind}`
+
+  if (cacheable && cache) {
+    try {
+      const hit = await cache.match(cacheKey)
+      if (hit) {
+        // Re-stamp so the cache can actually be observed from outside: a
+        // stored Response is immutable and would otherwise come back with
+        // whatever headers it was stored with, including no signal at all.
+        const out = new Response(hit.body, { status: hit.status, headers: new Headers(hit.headers) })
+        out.headers.set('X-Thumb-Cache', 'hit')
+        return out
+      }
+    } catch {
+      /* fall through to a build */
+    }
+  }
+
   const video = await readVideoMemo(env, id)
   if (!video) return new Response('Not found', { status: 404 })
   const fileId = kind === 'video' ? video.fileId : video.thumbFileId
@@ -1222,7 +1538,13 @@ async function handleMedia(env, id, kind, request) {
             ? video.thumbUrl
             : ''
         : ''
-    if (externalUrl) return proxyExternalMedia(externalUrl, video, request, kind)
+    if (externalUrl) {
+      const proxied = await proxyExternalMedia(externalUrl, video, request, kind)
+      // A scraped poster is cached on the same terms as a Telegram one. This
+      // is the branch MOST of the catalogue takes (link records), so leaving
+      // it out would have cached the minority of thumbnails.
+      return cacheable ? rememberPoster(cache, cacheKey, proxied) : proxied
+    }
     return new Response('Not found', { status: 404 })
   }
 
@@ -1233,13 +1555,69 @@ async function handleMedia(env, id, kind, request) {
   const type = upstream.headers.get('content-type') || (kind === 'video' ? 'video/mp4' : 'image/jpeg')
   headers.set('Content-Type', type)
   headers.set('Access-Control-Allow-Origin', '*')
-  headers.set('Cache-Control', kind === 'video' ? 'no-store' : 'public, max-age=86400')
+  headers.set(
+    'Cache-Control',
+    kind === 'video' ? 'no-store' : `public, max-age=86400, s-maxage=${THUMB_CACHE_TTL_SEC}`,
+  )
   if (kind === 'video') headers.set('Accept-Ranges', 'bytes')
   for (const h of ['content-length', 'content-range']) {
     const v = upstream.headers.get(h)
     if (v) headers.set(h, v)
   }
-  return new Response(upstream.body, { status: upstream.status, headers })
+
+  const response = new Response(upstream.body, { status: upstream.status, headers })
+  return cacheable ? rememberPoster(cache, cacheKey, response) : response
+}
+
+/**
+ * Buffer a poster once, hand the visitor the bytes and store a copy in the
+ * colo cache. A Response built on a live upstream stream cannot be read
+ * twice (once for the visitor, once for the cache), so it must be buffered
+ * here — this is also what makes a cache hit possible at all, since a
+ * streamed body cannot be `put()`.
+ */
+async function rememberPoster(cache, cacheKey, response) {
+  const miss = () => {
+    try {
+      const out = new Response(response.body, { status: response.status, headers: new Headers(response.headers) })
+      out.headers.set('X-Thumb-Cache', 'miss')
+      return out
+    } catch {
+      return response
+    }
+  }
+  if (!cache || !response.ok) return miss()
+  try {
+    const body = await response.arrayBuffer()
+    const headers = new Headers(response.headers)
+    headers.set('Cache-Control', `public, max-age=86400, s-maxage=${THUMB_CACHE_TTL_SEC}`)
+    const stored = new Response(body.slice(0), { status: 200, headers })
+    await cache.put(cacheKey, stored)
+    const out = new Response(body, { status: 200, headers })
+    out.headers.set('X-Thumb-Cache', 'miss')
+    return out
+  } catch {
+    // Buffering failed (a huge or aborted poster): fall back to the original
+    // stream rather than failing the request.
+    return response
+  }
+}
+
+/**
+ * Drop this colo's cached poster for a record that is being rewritten or
+ * deleted, so a replaced thumbnail is not served for the rest of its TTL.
+ * Other colos age out on their own; the alternative (keying the entry on the
+ * record) would mean a KV read on every poster request, which is the cost
+ * this cache exists to remove.
+ */
+function forgetThumb(cachesImpl, id) {
+  try {
+    if (cachesImpl && cachesImpl.default) {
+      cachesImpl.default.delete(`${THUMB_CACHE_NAME}/api/videos/${id}/thumb`)
+    }
+  } catch {
+    /* best effort */
+  }
 }
 
 /**
@@ -2720,7 +3098,7 @@ async function collectLinkRecords(env) {
   const bySource = new Map()
   try {
     const ids = await readIndex(env)
-    const records = await Promise.all(ids.map((id) => readVideo(env, id)))
+    const records = await readVideos(env, ids)
     for (const record of records) {
       if (!record || record.kind !== 'link') continue
       const key = normaliseSourceUrl(record.sourceUrl)
@@ -3518,7 +3896,7 @@ async function collectSourceUrls(env) {
   const sources = new Set()
   try {
     const ids = await readIndex(env)
-    const records = await Promise.all(ids.map((id) => readVideo(env, id)))
+    const records = await readVideos(env, ids)
     for (const record of records) {
       const key = normaliseSourceUrl(record?.sourceUrl)
       if (key) sources.add(key)
@@ -4139,7 +4517,9 @@ async function removeVideo(env, id) {
   const existing = await readVideo(env, id)
   if (!existing) return false
   await env.VIDEOS.delete(`v:${id}`)
-  await env.VIDEOS.delete(`views:${id}`)
+  // The counter map has no delete; leaving the id in it is harmless (it is
+  // dropped when the map is trimmed) and one less write.
+  forgetThumb(typeof caches === 'undefined' ? null : caches, id)
   const ids = (await readIndex(env)).filter((x) => x !== id)
   await env.VIDEOS.put('idx', JSON.stringify(ids))
   await markCatalogChanged(env)
