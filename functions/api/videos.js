@@ -8,43 +8,82 @@
    so a write from /admin or the Telegram bot makes every older copy
    unreachable instead of waiting for an expiry.
 
+   WHERE THE ROWS COME FROM
+   ------------------------
+   The public list is served from the shared catalogue snapshot
+   (../_lib/catalogue-cache.js), which is read from D1 at most once per cache
+   TTL and then answered from the edge cache. A page view that used to cost a
+   COUNT over the whole table plus a 24-row scan now costs ZERO D1 reads.
+
+   The list is also the biggest single consumer of the D1 free tier, because
+   the browser asks for it on every page load (and used to ask for it 18
+   times). Both of those are fixed here: the body is cached, and a revalidation
+   (`If-None-Match`) is answered from the content version without reading D1 at
+   all.
+
    Clients add `?shape=nodates2` purely as an extra cache-key marker so a
    response written by an older deploy (which still contained created_at) can
    never be served again.
 
    Mirroring the bot catalogue used to run *inside* this request: an upstream
    fetch with a 6s timeout plus two D1 reads per row. A slow/unreachable bot
-   feed therefore made every page load slow (and could exceed the client's
-   timeout). It now runs in the background, so it can never hold up a response.
+   feed therefore made every page load slow, and the per-row reads were a
+   large part of this account's daily rows-read. It now runs in the background,
+   at most once every ten minutes, and its lookups are batched.
 */
 
 import { isAdminRequest } from "../_lib/auth.js";
 import { embedThumbnail, syncBotCatalogue } from "../_lib/catalogue.js";
+import { readCatalogueSnapshot } from "../_lib/catalogue-cache.js";
 import {
   bumpCatalogueVersion,
   ensureSchema,
   insertVideo,
-  listPublishedCardVideos,
-  listVideos,
-  publicVideo
+  listVideos
 } from "../_lib/db.js";
-import { cachedJson, FEED_CACHE } from "../_lib/edge-cache.js";
+import { cacheApi, FEED_CACHE } from "../_lib/edge-cache.js";
 import { fail, methodNotAllowed, toInt } from "../_lib/http.js";
 import { validateVideoInput } from "../_lib/validate.js";
 
 const DEFAULT_LIMIT = 24;
 const MAX_LIMIT = 100;
+/* The catalogue endpoint's own ceiling. The browser asks for the whole
+   catalogue in one request; this is the largest page it may ask for, and it
+   matches the snapshot's row ceiling so one request can always serve it. */
+const MAX_LIST_LIMIT = 500;
 const MAX_OFFSET = 100000;
+
+/* The fields a card shows. This is exactly the old CARD_COLUMNS payload, built
+   from the snapshot instead of a second query. */
+function cardOf(row) {
+  const thumb = String(row.thumbnail_url || "");
+  return {
+    id: row.id,
+    title: row.title,
+    thumbnail_url: row.thumbnail_url,
+    has_thumb: thumb && thumb !== "/assets/embed-placeholder.webp" ? 1 : 0,
+    duration: row.duration,
+    duration_seconds: row.duration_seconds,
+    embed_type: row.embed_type,
+    embed_post: row.embed_post,
+    views: row.views,
+    tag: row.tag,
+    tags: row.tags,
+    orientation: row.orientation,
+    featured: row.featured,
+    pinned: row.pinned
+  };
+}
 
 function clamp(value, fallback, min, max) {
   const n = toInt(value, fallback);
   return Math.min(max, Math.max(min, n));
 }
 
-/* Best-effort background mirror. It is throttled to once a minute inside
-   syncBotCatalogue and can never reject into the request path. A sync that
-   actually added rows bumps the content version, because those rows are new
-   public videos. */
+/* Best-effort background mirror. It is throttled inside syncBotCatalogue (ten
+   minutes) and can never reject into the request path. A sync that actually
+   added rows bumps the content version, because those rows are new public
+   videos. */
 function scheduleBotSync(context) {
   const work = syncBotCatalogue(context.env)
     .then((result) => {
@@ -57,7 +96,6 @@ function scheduleBotSync(context) {
 
 export async function onRequestGet(context) {
   const { request, env } = context;
-  await ensureSchema(env);
 
   const url = new URL(request.url);
   const wantsAll = url.searchParams.get("all") === "1";
@@ -82,26 +120,80 @@ export async function onRequestGet(context) {
     });
   }
 
-  const limit = clamp(url.searchParams.get("limit"), DEFAULT_LIMIT, 1, MAX_LIMIT);
+  const limit = clamp(url.searchParams.get("limit"), DEFAULT_LIMIT, 1, MAX_LIST_LIMIT);
   const offset = clamp(url.searchParams.get("offset"), 0, 0, MAX_OFFSET);
 
-  return cachedJson(request, {
-    cacheControl: FEED_CACHE,
-    make: async () => {
-      scheduleBotSync(context);
-      const { videos, total } = await listPublishedCardVideos(env, { limit, offset });
-      /* Belt and braces: no upload date (created_at / date / updated_at) is
-         ever serialised into a public list response. */
-      const publicRows = videos.map(publicVideo);
-      return JSON.stringify({
-        videos: publicRows,
-        total,
-        limit,
-        offset,
-        hasMore: offset + videos.length < total
-      });
+  /* The snapshot is the only D1 read on a cold edge, and it is shared by the
+     home page, the watch page, the sitemaps and settings. */
+  let snapshot;
+  try {
+    snapshot = await readCatalogueSnapshot(env, { withSettings: false });
+  } catch (error) {
+    /* D1 refused and there is no stale copy: an empty body would tell the
+       browser the site has no videos. Say so plainly and let the client retry
+       (assets/catalogue.js retries on a 5xx and shows "Tap to retry"). */
+    return fail("The catalogue is temporarily unavailable. Please retry.", 503, {
+      "retry-after": "60"
+    });
+  }
+
+  const rows = snapshot.rows || [];
+  const total = Number(snapshot.total) || rows.length;
+  const page = rows.slice(offset, offset + limit).map(cardOf);
+  const body = JSON.stringify({
+    videos: page,
+    total,
+    limit,
+    offset,
+    hasMore: offset + page.length < total
+  });
+
+  /* The version is the validator: the body is a pure function of it, so a
+     revalidation can be answered without touching D1 or even re-rendering. */
+  const etag = `W/"feed-${snapshot.version}-${limit}-${offset}-${snapshot.stale ? "s" : "f"}"`;
+  const cache = cacheApi();
+
+  if (request.headers.get("if-none-match") === etag) {
+    return new Response(null, {
+      status: 304,
+      headers: {
+        etag,
+        "cache-control": snapshot.stale ? "no-store" : FEED_CACHE,
+        "x-content-type-options": "nosniff"
+      }
+    });
+  }
+
+  const key = new Request(request.url, { method: "GET" });
+  if (!snapshot.stale && cache) {
+    try {
+      const hit = await cache.match(key);
+      if (hit) return hit;
+    } catch (error) {
+      /* An unreadable cache must never fail the request. */
+    }
+  }
+
+  const response = new Response(body, {
+    status: 200,
+    headers: {
+      "content-type": "application/json; charset=utf-8",
+      "cache-control": snapshot.stale ? "no-store" : FEED_CACHE,
+      etag,
+      "x-content-type-options": "nosniff"
     }
   });
+
+  /* Stale data is never stored: it exists because D1 refused, and the moment
+     D1 recovers the next request must go and look. */
+  if (!snapshot.stale && cache && rows.length) {
+    try {
+      await cache.put(key, response.clone());
+    } catch (error) {
+      /* A cache write must never fail the request. */
+    }
+  }
+  return response;
 }
 
 export async function onRequestPost({ request, env }) {
@@ -128,11 +220,7 @@ export async function onRequestPost({ request, env }) {
      official thumbnail stays empty: that is a real "needs thumbnail" row, so
      the admin can offer an upload and the public site can use its lightweight
      first-frame fallback. Writing the logo placeholder here would make the
-     row look like it already had a saved picture.
-
-     A pasted iframe code is the same thing as an embed link and is asked for
-     its thumbnail too. A Telegram post has none to fetch, so it stays a
-     "needs thumbnail" row until the admin uploads a picture. */
+     row look like it already had a saved picture. */
   const frameEmbed =
     parsed.values.embed_type === "telegram" ? "" : parsed.values.embed_url;
   if (!parsed.values.thumbnail_url && frameEmbed) {

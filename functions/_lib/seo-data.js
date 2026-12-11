@@ -12,12 +12,8 @@
    ========================================================================== */
 
 import { EMBED_PLACEHOLDER } from "./catalogue.js";
-import {
-  CATEGORY_DESCRIPTION_PREFIX,
-  ensureSchema,
-  listPublishedCardVideos,
-  readDescriptions
-} from "./db.js";
+import { readCatalogueSnapshot } from "./catalogue-cache.js";
+import { CATEGORY_DESCRIPTION_PREFIX, ensureSchema, readDescriptions } from "./db.js";
 import { cleanText } from "./http.js";
 import { slugify, watchPath } from "./seo.js";
 
@@ -127,30 +123,41 @@ export function rowsForCategory(rows, category) {
 
 /* ---- the shared catalogue read ------------------------------------------ */
 
-/* The published catalogue, newest first. `limit` cards are enough for the
-   server-rendered page and for building the category list. A missing D1
-   binding or an unreadable table yields an empty catalogue, never an error:
-   the page must still render. */
+/* The published catalogue, newest first, for the server-rendered pages.
+
+   This used to page through D1 on EVERY crawler request: the home page read
+   50 rows in 2 queries, a category page the same again, and the watch page
+   read 60 rows for its "More like this" grid plus a separate settings read.
+   Crawlers (and bots pretending to be crawlers) request those pages far more
+   often than people do, so this was the single largest consumer of the daily
+   rows-read.
+
+   It now comes from the shared snapshot: one read from D1 per cache TTL for
+   the whole site, then zero. A missing D1 binding, an unreadable table, or a
+   catalogue that is refusing reads yields an empty list rather than throwing,
+   so the page still renders. */
 export async function readCatalogue(env, limit = 400) {
   try {
-    await ensureSchema(env);
     const wanted = Math.max(1, Math.min(2000, Math.round(limit)));
-    const rows = [];
-    let total = 0;
-    /* The card query takes a limit/offset pair; a large catalogue is read page
-       by page so the category list and the sitemap see all of it. */
-    for (let offset = 0; offset < wanted; offset += 100) {
-      const page = await listPublishedCardVideos(env, {
-        limit: Math.min(100, wanted - offset),
-        offset
-      });
-      total = page.total;
-      rows.push(...page.videos);
-      if (rows.length >= total || !page.videos.length) break;
-    }
-    return rows.slice(0, wanted);
+    const snapshot = await readCatalogueSnapshot(env, { withSettings: false });
+    return (snapshot.rows || []).slice(0, wanted);
   } catch (error) {
     return [];
+  }
+}
+
+/* The site + category descriptions, from the same snapshot. `readDescriptions`
+   used to run once per rendered page (twice on a category page). */
+export async function snapshotDescriptions(env) {
+  try {
+    const snapshot = await readCatalogueSnapshot(env);
+    const stored = (snapshot && snapshot.descriptions) || {};
+    return {
+      siteDescription: cleanText(stored.siteDescription, 1200),
+      categoryDescriptions: stored.categoryDescriptions || {}
+    };
+  } catch (error) {
+    return { siteDescription: "", categoryDescriptions: {} };
   }
 }
 

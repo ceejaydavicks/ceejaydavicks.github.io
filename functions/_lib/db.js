@@ -4,6 +4,8 @@
    statements live in schema.sql for `wrangler d1 execute`.
    ========================================================================== */
 
+import { cacheApi } from "./edge-cache.js";
+
 const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS videos (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -51,6 +53,18 @@ const SCHEMA = [
   `CREATE INDEX IF NOT EXISTS videos_duration_idx ON videos (duration_seconds)`,
   `CREATE INDEX IF NOT EXISTS videos_pinned_idx ON videos (pinned, featured)`,
   `CREATE INDEX IF NOT EXISTS videos_tag_idx ON videos (tag)`,
+  /* COVERING index for the public catalogue read.
+     The snapshot query is `... WHERE video_url <> '' OR embed_url <> '' OR
+     embed_post <> '' ORDER BY created_at DESC, id DESC`. Without a covering
+     index SQLite walks the recency index and then fetches each row from the
+     table to evaluate the WHERE and read the payload columns — the expensive
+     part on a large table. This index carries the three published columns and
+     the ordering key, so the walk is index-only. */
+  `CREATE INDEX IF NOT EXISTS videos_published_idx
+     ON videos (created_at DESC, id DESC, video_url, embed_url, embed_post)`,
+  /* Shorts/Movies filter on a duration range and sort by date. */
+  `CREATE INDEX IF NOT EXISTS videos_short_idx
+     ON videos (duration_seconds, created_at DESC, id DESC)`,
   /* The bot mirror looks each feed row up by (source, source_id). Without this
      index it scans the whole table once per row on every sync. */
   `CREATE INDEX IF NOT EXISTS videos_source_idx ON videos (source, source_id)`,
@@ -84,6 +98,19 @@ const SCHEMA = [
     data TEXT NOT NULL DEFAULT '',
     bytes INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  )`,
+  /* Rows read, accumulated per day. Only written when the diagnostics sampler
+     is switched on, so it costs nothing in normal traffic. `route` is the
+     shape of a request ("GET /api/videos"), not a URL: five rows per request
+     at most, so the table stays a few KB a day and reading it is trivial. */
+  `CREATE TABLE IF NOT EXISTS read_usage (
+    day TEXT NOT NULL,
+    route TEXT NOT NULL,
+    queries INTEGER NOT NULL DEFAULT 0,
+    rows_read INTEGER NOT NULL DEFAULT 0,
+    hits INTEGER NOT NULL DEFAULT 0,
+    last_at TEXT NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY (day, route)
   )`
 ];
 
@@ -141,7 +168,9 @@ const LATE_INDEXES = [
   "CREATE INDEX IF NOT EXISTS videos_duration_idx ON videos (duration_seconds)",
   "CREATE INDEX IF NOT EXISTS videos_pinned_idx ON videos (pinned, featured)",
   "CREATE INDEX IF NOT EXISTS videos_tag_idx ON videos (tag)",
-  "CREATE INDEX IF NOT EXISTS videos_source_idx ON videos (source, source_id)"
+  "CREATE INDEX IF NOT EXISTS videos_source_idx ON videos (source, source_id)",
+  "CREATE INDEX IF NOT EXISTS videos_published_idx ON videos (created_at DESC, id DESC, video_url, embed_url, embed_post)",
+  "CREATE INDEX IF NOT EXISTS videos_short_idx ON videos (duration_seconds, created_at DESC, id DESC)"
 ];
 
 async function migrate(env) {
@@ -166,18 +195,63 @@ async function migrate(env) {
   }
 }
 
+/* Bump this whenever SCHEMA, LATE_COLUMNS or LATE_INDEXES changes: it is what
+   tells a cold isolate that the bootstrap is already done. */
+const SCHEMA_REVISION = "2026-11-02.1";
+const SCHEMA_REVISION_KEY = "schema_revision";
+
+/* Which revision this isolate has already confirmed. */
+let schemaRevisionSeen = "";
 let schemaPromise = null;
 
+async function schemaIsCurrent(env) {
+  if (schemaRevisionSeen === SCHEMA_REVISION) return true;
+  try {
+    const row = await env.DB.prepare("SELECT value FROM settings WHERE key = ?")
+      .bind(SCHEMA_REVISION_KEY)
+      .first();
+    if (row && String(row.value) === SCHEMA_REVISION) {
+      schemaRevisionSeen = SCHEMA_REVISION;
+      return true;
+    }
+  } catch (error) {
+    /* No settings table yet, which means a brand-new database. */
+  }
+  return false;
+}
+
+/**
+ * Makes sure the schema exists.
+ *
+ * This used to run on a large number of call sites, and every cold isolate
+ * re-ran the whole thing: 31 statements (CREATE TABLE + 12 CREATE INDEX +
+ * PRAGMA table_info + 14 ALTER attempts + 30 seed INSERTs) per isolate. D1
+ * charges those statements against the daily rows-read, so this alone could
+ * eat a noticeable slice of the budget for no work at all.
+ *
+ * Now the revision that was applied is recorded in `settings`, so a fresh
+ * isolate costs ONE point read to find out it has nothing to do. The full
+ * bootstrap only ever runs on a genuinely new database, or after a deploy
+ * that changed SCHEMA_REVISION.
+ */
 export function ensureSchema(env) {
   if (!env.DB) throw new Error("Missing D1 binding named DB");
+  if (schemaRevisionSeen === SCHEMA_REVISION) return Promise.resolve();
   if (!schemaPromise) {
     schemaPromise = (async () => {
+      if (await schemaIsCurrent(env)) return;
       await env.DB.batch(SCHEMA.map((sql) => env.DB.prepare(sql)));
       await migrate(env);
       const seed = env.DB.prepare(
         "INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)"
       );
       await env.DB.batch(Object.entries(DEFAULT_SETTINGS).map(([key, value]) => seed.bind(key, value)));
+      /* Record the revision LAST: if anything above threw, the next isolate
+         tries again rather than assuming a half-built schema is finished. */
+      await env.DB.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)")
+        .bind(SCHEMA_REVISION_KEY, SCHEMA_REVISION)
+        .run();
+      schemaRevisionSeen = SCHEMA_REVISION;
     })().catch((error) => {
       schemaPromise = null;
       throw error;
@@ -513,6 +587,24 @@ export async function storedMediaCount(env) {
 /* ---- mirrored catalogues (the Telegram bot's own video list) ------------ */
 
 /* The row that mirrors a given id of another catalogue, if it is known. */
+/* Every source id already mirrored for one source, in ONE read.
+
+   The mirror used to ask `findVideoBySource` once per remote row (and
+   `isSourceDeleted` once per row besides). For a 400-row bot feed that is 800
+   D1 queries per sync — on a 60-second timer, started from page loads. The
+   mirror now reads both sets once and answers every "have I seen this?"
+   question in memory. */
+export async function knownSourceIds(env, source) {
+  if (!source) return { existing: new Set(), deleted: new Set() };
+  const [live, gone] = await env.DB.batch([
+    env.DB.prepare("SELECT source_id FROM videos WHERE source = ?").bind(source),
+    env.DB.prepare("SELECT source_id FROM deleted_sources WHERE source = ?").bind(source)
+  ]);
+  const ids = (result) =>
+    new Set((result?.results || []).map((row) => String(row.source_id || "")).filter(Boolean));
+  return { existing: ids(live), deleted: ids(gone) };
+}
+
 export async function findVideoBySource(env, source, sourceId) {
   if (!source || !sourceId) return null;
   return env.DB
@@ -851,14 +943,134 @@ export async function writeDescriptions(env, { siteDescription, categoryDescript
 
 export const CATALOGUE_VERSION_KEY = "catalogue_version";
 
-/* The current version. A database that has never been bumped reads as 1. */
-export async function readCatalogueVersion(env) {
+/* How long the version itself may be answered from the edge cache. Ten
+   seconds: the version is read by every page load (the client asks for it
+   before the feed), so reading D1 for it is one of the most frequent queries
+   on the site — and it is a value that changes when an admin uploads
+   something, not between two page views.
+
+   Ten seconds is also inside the requirement that a new upload, edit or
+   delete shows up "within about a minute": worst case 10s of stale version +
+   the feed's own 30s TTL. */
+export const VERSION_CACHE_SECONDS = 10;
+
+/* The version cache lives in the one isolate-local slot plus the edge cache.
+   Both are best-effort: a miss simply costs the single-row read below. */
+let versionMemo = { value: 0, at: 0 };
+
+const CANONICAL_VERSION_ORIGIN = "https://bootymansion.com";
+
+function versionCacheKey() {
+  return new Request(`${CANONICAL_VERSION_ORIGIN}/__d1/version`, { method: "GET" });
+}
+
+/**
+ * Drops the in-isolate memo. Called by every bump so the worker that performed
+ * the write cannot answer with the number it just replaced.
+ */
+export function forgetCachedVersion() {
+  versionMemo = { value: 0, at: 0 };
+}
+
+/**
+ * The current version, from the edge cache when possible.
+ *
+ * A database that has never been bumped reads as 1.
+ *
+ * @param {object} env
+ * @param {object} [options]
+ * @param {boolean} [options.fresh] bypass both caches (used by /api/version,
+ *   whose whole job is to be current, and by any admin view)
+ */
+/* Seeds the version caches from a settings map that was just read for another
+   reason, so a cold request does not have to ask D1 for the version as well as
+   the catalogue. Returns the version. */
+export function seedCatalogueVersion(version) {
+  const value = Number(version);
+  const next = Number.isFinite(value) && value > 0 ? Math.trunc(value) : 0;
+  if (!next) return 0;
+  versionMemo = { value: next, at: Date.now() };
+  const cache = cacheApi();
+  if (cache) {
+    try {
+      cache
+        .put(
+          versionCacheKey(),
+          new Response(String(next), {
+            status: 200,
+            headers: {
+              "content-type": "text/plain; charset=utf-8",
+              "cache-control": `public, max-age=${VERSION_CACHE_SECONDS}`
+            }
+          })
+        )
+        .catch(() => {});
+    } catch (error) {
+      /* A cache write must never fail anything. */
+    }
+  }
+  return next;
+}
+
+/** The version this isolate already knows, or 0. Free: no I/O at all. */
+export function memoizedCatalogueVersion() {
+  if (!versionMemo.value) return 0;
+  if (Date.now() - versionMemo.at >= VERSION_CACHE_SECONDS * 1000) return 0;
+  return versionMemo.value;
+}
+
+export async function readCatalogueVersion(env, { fresh = false } = {}) {
+  if (fresh) {
+    forgetCachedVersion();
+  } else {
+    /* Isolate memo first: free, and covers the common case of several reads
+       inside one request. */
+    if (versionMemo.value && Date.now() - versionMemo.at < VERSION_CACHE_SECONDS * 1000) {
+      return versionMemo.value;
+    }
+    const cache = cacheApi();
+    if (cache) {
+      try {
+        const hit = await cache.match(versionCacheKey());
+        if (hit) {
+          const cached = Number(await hit.text());
+          if (Number.isFinite(cached) && cached > 0) {
+            versionMemo = { value: cached, at: Date.now() };
+            return cached;
+          }
+        }
+      } catch (error) {
+        /* An unreadable cache must never fail the read. */
+      }
+    }
+  }
+
   const row = await env.DB
     .prepare("SELECT value FROM settings WHERE key = ?")
     .bind(CATALOGUE_VERSION_KEY)
     .first();
   const value = Number(row && row.value);
-  return Number.isFinite(value) && value > 0 ? Math.trunc(value) : 1;
+  const version = Number.isFinite(value) && value > 0 ? Math.trunc(value) : 1;
+
+  versionMemo = { value: version, at: Date.now() };
+  const cache = cacheApi();
+  if (cache) {
+    try {
+      await cache.put(
+        versionCacheKey(),
+        new Response(String(version), {
+          status: 200,
+          headers: {
+            "content-type": "text/plain; charset=utf-8",
+            "cache-control": `public, max-age=${VERSION_CACHE_SECONDS}`
+          }
+        })
+      );
+    } catch (error) {
+      /* A cache write must never fail the read. */
+    }
+  }
+  return version;
 }
 
 /* Must run BEFORE the write it describes: the new version then points at the
@@ -866,6 +1078,19 @@ export async function readCatalogueVersion(env) {
    filled. A failure here must not block the write itself — the worst case is
    that a page keeps a copy for the length of the edge cache. */
 export async function bumpCatalogueVersion(env) {
+  /* The cached version must go BEFORE the new one is written, and it must go
+     even if the write below fails: a cache holding the old number while the
+     row holds the new one would hide the change for the whole TTL. */
+  forgetCachedVersion();
+  const cache = cacheApi();
+  if (cache) {
+    try {
+      await cache.delete(versionCacheKey());
+    } catch (error) {
+      /* Best effort: the 10-second TTL is the backstop. */
+    }
+  }
+
   try {
     await env.DB
       .prepare(
@@ -875,6 +1100,16 @@ export async function bumpCatalogueVersion(env) {
       )
       .bind(CATALOGUE_VERSION_KEY)
       .run();
+    /* One more clear after the write: another isolate may have re-cached the
+       previous number between the delete above and this run(). */
+    forgetCachedVersion();
+    if (cache) {
+      try {
+        await cache.delete(versionCacheKey());
+      } catch (error) {
+        /* ignored */
+      }
+    }
     return true;
   } catch (error) {
     return false;

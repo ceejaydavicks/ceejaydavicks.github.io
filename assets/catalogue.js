@@ -34,6 +34,9 @@
   /* Cache-key markers the server ignores: `shape` separates response shapes
      written by older deploys, `v` is the database content version. */
   var SHAPE = "shape=nodates2";
+  /* The whole catalogue in one request. The server caps this at the snapshot
+     size, so it is one cheap read instead of a fan-out of paged requests. */
+  var FULL_LIMIT = 500;
   var VERSION_PATH = "/api/version";
 
   var catalogueInflight = null;
@@ -126,9 +129,9 @@
     return query ? path + "?" + query : path;
   }
 
-  function pageUrl(offset, version) {
+  function pageUrl(offset, version, limit) {
     return withParams("/api/videos", [
-      "limit=" + PAGE_SIZE,
+      "limit=" + (limit || PAGE_SIZE),
       "offset=" + offset,
       SHAPE,
       versionParam(version)
@@ -136,23 +139,28 @@
   }
 
   async function loadCatalogue() {
-    /* Fresh on every page load — there is no stored list to reuse. */
+    /* Fresh on every page load — there is no stored list to reuse.
+
+       ONE request, not one per page. The browser shuffle needs the whole
+       catalogue, and this used to fetch it 24 rows at a time: a 423-video site
+       issued 18 parallel /api/videos requests on every page view, and each one
+       ran a COUNT over the table plus a 24-row scan. The server now returns the
+       whole catalogue in a single response, so the request count is 1 + 1
+       (/api/version) instead of 18 + 1. */
     var version = await loadVersion();
-    var first = await fetchJson(pageUrl(0, version));
+    var first = await fetchJson(pageUrl(0, version, FULL_LIMIT));
     var rows = Array.isArray(first && first.videos) ? first.videos.slice() : [];
     var total = Number(first && first.total) || rows.length;
-    var limit = Number(first && first.limit) || PAGE_SIZE;
 
-    /* The browser shuffle needs the whole catalogue, but each response is at
-       most 24 lean rows. The rest arrive in parallel, so total latency stays
-       close to one request while the payload is split into cacheable pages. */
+    /* Only if the server truncated the response (a catalogue larger than its
+       snapshot) does a second request happen, and only for the remainder. */
     if (first && first.hasMore && total > rows.length) {
       var offsets = [];
-      for (var offset = limit; offset < total && offsets.length < MAX_PAGES; offset += limit) {
+      for (var offset = rows.length; offset < total && offsets.length < MAX_PAGES; offset += FULL_LIMIT) {
         offsets.push(offset);
       }
       var results = await Promise.allSettled(offsets.map(function (o) {
-        return fetchJson(pageUrl(o, version));
+        return fetchJson(pageUrl(o, version, FULL_LIMIT));
       }));
       results.forEach(function (result) {
         if (result.status === "fulfilled" && Array.isArray(result.value && result.value.videos)) {

@@ -30,6 +30,7 @@ import {
   writeDescriptions,
   writeSettings
 } from "../_lib/db.js";
+import { readCatalogueSnapshot } from "../_lib/catalogue-cache.js";
 import { cachedJson, SETTINGS_CACHE } from "../_lib/edge-cache.js";
 import { cleanText, fail, safeHttpUrl } from "../_lib/http.js";
 import { parseAdSnippet } from "../_lib/ad-code.js";
@@ -54,16 +55,37 @@ export async function onRequestGet({ request, env }) {
     );
   }
 
-  /* Settings are read on every public page load. Same policy as the feeds
-     (../_lib/edge-cache.js): the browser revalidates with an ETag, the edge
-     keeps the body for half a minute, and the client's `?v=<content version>`
-     makes a saved change immediately visible. */
+  /* Settings are read on every public page load.
+
+     They used to be a `SELECT key, value FROM settings` on every one of those
+     loads — a whole-table read for 15 values that change a few times a year.
+     They now come from the shared catalogue snapshot (which reads settings
+     once, alongside the catalogue, and caches both under the content version).
+     A normal page load therefore costs ZERO D1 reads; a save bumps the version,
+     which makes the old snapshot unreachable immediately.
+
+     The browser still revalidates with an ETag, so an unchanged payload is a
+     byte-free 304. */
   return cachedJson(request, {
     cacheControl: SETTINGS_CACHE,
     make: async () => {
-      await ensureSchema(env);
-      const settings = await readSettings(env);
-      return JSON.stringify({ settings: publicSettings(settings) });
+      let snapshot;
+      try {
+        snapshot = await readCatalogueSnapshot(env);
+      } catch (error) {
+        /* No snapshot and no stale copy: fall back to ONE direct read rather
+           than serving an empty settings object (which would blank the Live
+           chat link and the ads). No ensureSchema here: running the whole
+           schema-bootstrap batch (31 statements) to answer a settings request
+           is exactly the kind of read this change exists to remove. */
+        const settings = await readSettings(env);
+        return JSON.stringify({ settings: publicSettings(settings) });
+      }
+      if (!snapshot.settings) {
+        const settings = await readSettings(env);
+        return JSON.stringify({ settings: publicSettings(settings) });
+      }
+      return JSON.stringify({ settings: publicSettings(snapshot.settings) });
     }
   });
 }
