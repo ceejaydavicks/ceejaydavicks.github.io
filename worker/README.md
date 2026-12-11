@@ -1,8 +1,13 @@
-# `worker/` — the AfterDark catalogue Worker (verbatim copy)
+# `worker/` — the AfterDark catalogue Worker
 
-A **separate** Cloudflare Worker app, stored here exactly as published.
-**Start with [SETUP.md](SETUP.md)** — it walks through KV, the three secrets,
-deploy and the webhook in 5–10 minutes.
+A **separate** Cloudflare Worker app. **Start with [SETUP.md](SETUP.md)** — it
+walks through KV, the three secrets, deploy and the webhook in 5–10 minutes.
+
+> ⚠️ **This copy is no longer verbatim.** It was copied unmodified from
+> upstream and has since been patched to cut its Workers KV read cost — see
+> [Divergence from upstream](#divergence-from-upstream). Re-syncing from the
+> source repository will silently undo those fixes and reintroduce the quota
+> exhaustion described in `SETUP.md`.
 
 ## Provenance
 
@@ -10,8 +15,35 @@ deploy and the webhook in 5–10 minutes.
 | --- | --- |
 | Source | <https://raw.githubusercontent.com/Nior122/Afterdark/main/worker/worker.js> |
 | Repo | <https://github.com/Nior122/Afterdark> (`main`, pushed 2026-10-31) |
-| Git blob SHA-1 | `cafe351c751637275f40d679c5d5e7d43c727f33` (175,550 bytes, 4,352 lines) |
+| Original git blob SHA-1 | `cafe351c751637275f40d679c5d5e7d43c727f33` (175,550 bytes, 4,352 lines) |
 | Copied | 2026-10-31, unmodified — no edits, no reformatting |
+| Since patched | see below — the original blob above is no longer what this file is |
+
+## Divergence from upstream
+
+One change of purpose: **the KV read bill**. The upstream Worker cost 847 KV
+reads per feed build (index + one record + one view counter per video). At 423
+videos, a rebuild every ten minutes needs 122% of the 100k/day free allowance
+before a single visitor arrives, so the quota was exhausted mid-day and the
+feed silently went empty (every `get()` throws, and the code swallows it).
+
+| # | Change | Effect |
+| --- | --- | --- |
+| 1 | `views:all` — one KV key holding a JSON map of counters, replacing one `views:<id>` key per video | removes ~47% of reads; the old shape paid a billed *miss* for every never-watched video |
+| 2 | `readVideos()` — bulk `get([keys])` in chunks of 100 for record reads, with a per-key fallback | one operation instead of 423 round trips |
+| 3 | `caches.default` in front of the feed, keyed on a **build tag** (`feed:tag`) | a warm colo answers with 0 KV reads; a cold isolate costs 1 |
+| 4 | `caches.default` for posters (`thumb.jpg`), 30-day TTL | a crawler sweep of 423 distinct posters costs 423 reads **once**, then 0 |
+| 5 | `FEED_CACHE_TTL_SEC` (default 1 h) — new optional var | the knob that sets the bill: builds/day ≈ colos × 86400 / TTL |
+| 6 | The isolate memo moved from `env.__memo` to module scope | `env` is not guaranteed stable between requests, so the old memo could reset every request |
+| 7 | `markCatalogChanged` writes a new `feed:tag` | a publish retires every colo's cached feed immediately, not just the publishing isolate's |
+| 8 | Admin/scrape N-read loops use `readVideos()` | opening `/admin/` was 2N+1 reads; scraping was N |
+
+Measured on a 423-video catalogue, fresh isolate and empty cache: **847 → 425
+reads** for the worst-case build, and **0** for every request after it. See
+`SETUP.md` for the full quota arithmetic and the TTL table.
+
+> The licence note below still applies to the upstream code this file was
+> derived from; the patches above are this repository's own work.
 
 > **Licence: the source repository declares no licence.** With no licence, the
 > default is *all rights reserved*: redistributing this file in a public repo is
@@ -23,8 +55,9 @@ deploy and the webhook in 5–10 minutes.
 
 A single-file Worker that owns its own catalogue:
 
-- **Storage: Workers KV** (`VIDEOS`), not D1. Video records, drafts, settings,
-  view counters and the feed memo all live in KV.
+- **Storage: Workers KV** (`VIDEOS`), not D1. Video records, drafts, settings
+  and the view-counter map all live in KV; the built feed and posters are
+  cached per colo in the Cache API (see the divergence table).
 - **Its own routes:** `POST /telegram/webhook`, `GET /api/videos`,
   `POST /api/videos/:id/view`, `GET /api/videos/:id/stream.mp4`,
   `GET /api/videos/:id/thumb.jpg`, `GET /api/settings`, `/api/admin/*`

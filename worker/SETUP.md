@@ -17,8 +17,41 @@ not affected by anything here.
 - A **new bot** from [@BotFather](https://t.me/BotFather) — **not** the bot your
   Pages site already uses. Telegram allows one webhook per bot token, so reusing
   it will silently cut the site's bot off.
-- Nothing paid. Workers KV's free allowance (100k reads / 1k writes per day,
-  1 GB) is far above a small catalogue and needs no billing profile.
+- Nothing paid — but read the quota note below before you assume it is free
+  forever. Workers KV's free allowance is 100k reads / 1k writes / 1k deletes
+  per day, and it is easy to spend all of it on a catalogue nobody is even
+  browsing.
+
+### The KV read quota (this bites at ~400 videos)
+
+A feed build reads the index plus **one record and one view counter per
+video**, so a 423-video catalogue costs **847 reads per build**. The free tier
+funds **118 builds a day — one every 12 minutes**, and once the day's reads
+are gone every `get()` fails until 00:00 UTC, which looks like "the feed is
+empty and thumbnails are 404" rather than an error.
+
+Current code keeps a build much cheaper:
+
+- **one `views:all` key** instead of one per video (this removed ~47% of all
+  reads; the old shape also paid for a "not found" on every never-watched
+  video, because a miss is billed like a hit)
+- **bulk `get([keys])`** for the record reads — still billed per key, but one
+  operation instead of 423
+- **a build tag** so a publish retires every colo's cached feed at once
+- **`caches.default`** for the feed and for posters, so a warm colo answers
+  without touching KV at all
+
+The bill is now set by `FEED_CACHE_TTL_SEC` (default 1 h), not by traffic:
+
+| `FEED_CACHE_TTL_SEC` | builds/day (3 colos) | reads/day |
+| --- | --- | --- |
+| 3600 (default) | 77 | ~34k (34% of free) |
+| 1800 | 149 | ~65k (65%) |
+| 900 | 293 | ~126k — **over the free cap** |
+| 60 | 4,320 | ~3.66M — **impossible on free** |
+
+If you need second-level freshness, that is what Workers Paid is for: 10M
+reads/month included at $5. Do not set the TTL to a minute on the free plan.
 
 ---
 
@@ -143,5 +176,7 @@ this catalogue instead of D1, that is a small change behind a config constant
 | `/health` 404 | you opened the wrong host, or the deploy failed |
 | Bot silent | `getWebhookInfo` → `last_error_message`; a `401` means the `secret_token` in `setWebhook` doesn't match `WEBHOOK_SECRET` |
 | "Send /start first" | ownership was never claimed — send `/start` |
-| Feed looks stale | the feed is memoised for 60 s (`FEED_MEMO_MS`); publishes invalidate it, view counts can lag |
+| Feed looks stale | a colo keeps its copy for `FEED_CACHE_TTL_SEC` (default 1 h). A publish invalidates it immediately in the colo that published and within the TTL everywhere else. Lower the TTL to trade reads for freshness |
+| Thumbnails 404 / feed empty but `/health` says ok | the day's KV reads are spent. Check Workers → KV metrics for a `Not found`/`Cold read` mix; the allowance resets at 00:00 UTC |
+| `KV get() limit exceeded` in logs | same thing — reads exhausted. Raise `FEED_CACHE_TTL_SEC`, or move to Workers Paid |
 | Buttons do nothing | `setWebhook` was missing `callback_query` in `allowed_updates` |
