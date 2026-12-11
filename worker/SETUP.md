@@ -171,6 +171,20 @@ this catalogue instead of D1, that is a small change behind a config constant
 
 ## 8. If something is wrong
 
+### Checking the bill without the dashboard
+
+```sh
+node test/kv-cost.test.mjs
+```
+
+Drives `worker.js` against a KV mock that bills the way Cloudflare bills
+(every `get()` counts, misses included), prints reads/not-found/writes per
+operation against the pre-fix code, then runs 33 assertions: cold and warm
+feeds, a missing cache key, a corrupted cache entry, posters, a Range request,
+`removeVideo`, publish invalidation and view deduplication. Needs no
+credentials, no network and no Wrangler; the BEFORE column is read out of git
+(`KV_BASELINE_REF`, default `d69e884`).
+
 | Symptom | Check |
 | --- | --- |
 | `/health` 404 | you opened the wrong host, or the deploy failed |
