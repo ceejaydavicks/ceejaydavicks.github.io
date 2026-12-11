@@ -37,6 +37,9 @@ feed silently went empty (every `get()` throws, and the code swallows it).
 | 6 | The isolate memo moved from `env.__memo` to module scope | `env` is not guaranteed stable between requests, so the old memo could reset every request |
 | 7 | `markCatalogChanged` writes a new `feed:tag` | a publish retires every colo's cached feed immediately, not just the publishing isolate's |
 | 8 | Admin/scrape N-read loops use `readVideos()` | opening `/admin/` was 2N+1 reads; scraping was N |
+| 9 | A cached feed body is parsed before it is served; a bad entry is dropped and rebuilt | a truncated Cache API entry would otherwise be replayed to every visitor until its TTL expired, and the site's `res.json()` would throw, rendering an empty grid |
+| 10 | Negative cache for a missing id (60 s) | a crawler walking stale poster URLs of deleted videos costs 1 read, then 0 — the old code paid a read per request forever |
+| 11 | `views:all` is read with `cacheTtl: 60` on the build path | a rebuild right after a view must not serve a stale count for the whole feed TTL |
 
 Measured on a 423-video catalogue, fresh isolate and empty cache: **847 → 425
 reads** for the worst-case build, and **0** for every request after it. See

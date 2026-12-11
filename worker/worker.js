@@ -493,6 +493,37 @@ async function buildFeedBody(env, origin) {
 }
 
 /**
+ * Read a cached feed body, but only hand it back if it is the JSON the site
+ * expects. A truncated or corrupted Cache API entry would otherwise be
+ * replayed to every visitor until its TTL expired — and the site's
+ * `res.json()` would throw, rendering an empty grid with no error anywhere.
+ * A bad entry is deleted and treated as a miss, so the next build heals it.
+ */
+async function readCachedFeed(cache, key) {
+  let hit = null
+  try {
+    hit = await cache.match(key)
+  } catch {
+    return null // a cache failure must never break the feed
+  }
+  if (!hit) return null
+  let body = ''
+  try {
+    body = await hit.text()
+    const parsed = JSON.parse(body)
+    if (parsed && Array.isArray(parsed.videos)) return body
+  } catch {
+    /* not JSON — fall through and drop it */
+  }
+  try {
+    await cache.delete(key)
+  } catch {
+    /* best effort */
+  }
+  return null
+}
+
+/**
  * Serve /api/videos from the colo cache; build it only on a miss.
  *
  * The cache key carries the build tag, so a publish retires the old entry by
@@ -512,22 +543,14 @@ async function handleFeed(env, origin, ctx) {
   // fresh in isolate memory this path touches neither KV nor the cache, and
   // it is the path a warm colo takes for every request.
   if (cache && m.tag) {
-    try {
-      const hit = await cache.match(keyFor(m.tag))
-      if (hit) return feedResponse(await hit.text(), 'hit', m.cacheTtl)
-    } catch {
-      /* a cache failure must never break the feed */
-    }
+    const hit = await readCachedFeed(cache, keyFor(m.tag))
+    if (hit) return feedResponse(hit, 'hit', m.cacheTtl)
   }
 
   const tag = await feedBuildTag(env)
   if (cache) {
-    try {
-      const hit = await cache.match(keyFor(tag))
-      if (hit) return feedResponse(await hit.text(), 'hit', m.cacheTtl)
-    } catch {
-      /* fall through to a build */
-    }
+    const hit = await readCachedFeed(cache, keyFor(tag))
+    if (hit) return feedResponse(hit, 'hit', m.cacheTtl)
   }
 
   const built = await buildFeedBody(env, origin)
@@ -630,7 +653,10 @@ async function readViewCount(env, id) {
 async function readViewCounts(env, ids) {
   let all = null
   try {
-    const raw = await env.VIDEOS.get(VIEWS_ALL_KEY)
+    // A short cacheTtl, not the default: this key is rewritten on every view,
+    // and a feed build that reuses a stale copy would serve an old count for
+    // hours (the cached feed's TTL), not the 60 s the old code promised.
+    const raw = await env.VIDEOS.get(VIEWS_ALL_KEY, { cacheTtl: 60 })
     all = raw ? JSON.parse(raw) : null
   } catch {
     all = null
@@ -1503,6 +1529,9 @@ function mediaStreamUrl(video, origin) {
  */
 const THUMB_CACHE_NAME = 'https://thumb-cache.internal'
 const THUMB_CACHE_TTL_SEC = 2_592_000 // 30 days
+/* How long a "this id does not exist" answer is remembered, so a crawler
+   walking stale poster URLs cannot cost a KV read per request. */
+const NEGATIVE_CACHE_TTL_SEC = 60
 
 async function handleMedia(env, id, kind, request) {
   const cache = typeof caches !== 'undefined' && caches.default ? caches.default : null
@@ -1510,6 +1539,13 @@ async function handleMedia(env, id, kind, request) {
   const cacheKey = `${THUMB_CACHE_NAME}/api/videos/${id}/${kind}`
 
   if (cacheable && cache) {
+    // Negative cache first: cheapest possible answer for a removed or bogus id.
+    try {
+      const miss = await cache.match(`${THUMB_CACHE_NAME}/miss/${id}`)
+      if (miss) return new Response('Not found', { status: 404 })
+    } catch {
+      /* fall through */
+    }
     try {
       const hit = await cache.match(cacheKey)
       if (hit) {
@@ -1526,7 +1562,25 @@ async function handleMedia(env, id, kind, request) {
   }
 
   const video = await readVideoMemo(env, id)
-  if (!video) return new Response('Not found', { status: 404 })
+  if (!video) {
+    // A probe for an id that does not exist must not cost a KV read forever:
+    // the site's own D1 mirror can outlive a bot delete, so crawlers keep
+    // asking for posters of removed videos. Remember the miss for 60 s.
+    if (cache) {
+      try {
+        await cache.put(
+          `${THUMB_CACHE_NAME}/miss/${id}`,
+          new Response('Not found', {
+            status: 404,
+            headers: { 'Cache-Control': `public, max-age=${NEGATIVE_CACHE_TTL_SEC}` },
+          }),
+        )
+      } catch {
+        /* best effort */
+      }
+    }
+    return new Response('Not found', { status: 404 })
+  }
   const fileId = kind === 'video' ? video.fileId : video.thumbFileId
   if (!fileId) {
     // Link records: stream their external file/poster through us instead.
