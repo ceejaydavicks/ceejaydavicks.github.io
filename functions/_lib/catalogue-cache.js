@@ -82,6 +82,21 @@ export const LIMIT_EXCEEDED_SECONDS = 900;
    diagnostics, which reports it rather than hiding it. */
 export const SNAPSHOT_MAX_ROWS = 1500;
 
+/* A PAGE SIZE IS NOT A TOTAL — this is the bug that emptied the site.
+
+   `ceiling`/`wanted` are how many rows this request reads; they are NOT how
+   big the catalogue is. When a partial read could not find a stored total it
+   fell back to `rows.length`, i.e. the 24 rows it had just read, and published
+   `total: 24, hasMore: false`. The browser asks for the whole catalogue in one
+   request and only pages when `hasMore` is true, so it kept those 24 rows and
+   stopped: 400 videos became 24 on the live site.
+
+   A COUNT is the only honest answer, and it is paid for at most once per
+   version (COUNT_TTL_SECONDS) instead of per request. */
+export const COUNT_TTL_SECONDS = 300;
+
+const TOTAL_COUNT_PATH = (version) => `${CACHE_ORIGIN}/__catalogue/count/${version}`;
+
 /* Every field the cards, the sitemaps, related videos and search need, and
    nothing else. `created_at` is read for the ORDER BY only: it is dropped from
    the cached body so no date can leak from here. */
@@ -125,9 +140,57 @@ const CATALOGUE_VERSION_KEY = "catalogue_version";
    fell back to a direct read plus the full schema bootstrap. Settings are two
    tiny rows read alongside the catalogue, so the single snapshot always
    carries them and every route shares one copy. */
-function cacheKeyPath(version, offset = 0) {
-  const suffix = offset ? `/o${offset}` : "";
-  return `${CACHE_ORIGIN}/__catalogue/${version}${suffix}`;
+function cacheKeyPath(version, offset = 0, want = 0) {
+  if (offset) return `${CACHE_ORIGIN}/__catalogue/${version}/o${offset}`;
+  /* THE OFFSET-0 KEY USED TO BE ONE KEY FOR EVERY PAGE SIZE.
+
+     `cacheKeyPath(version, 0)` was `${CACHE_ORIGIN}/__catalogue/${version}`, so
+     a page render reading 24 rows stored a 24-row body there, and the next
+     site load asking for the whole catalogue (500) matched it on the HIT path,
+     which accepted any body with at least one row. Every page view re-poisoned
+     it, so the full read almost never happened. The key now carries the row
+     count it was filled with, and the HIT path below refuses a body that holds
+     fewer rows than the caller needs. */
+  if (want >= SNAPSHOT_MAX_ROWS) return `${CACHE_ORIGIN}/__catalogue/${version}`;
+  return `${CACHE_ORIGIN}/__catalogue/${version}/w${want}`;
+}
+
+/* How many rows a caller actually needs. 0/omitted means "everything, up to
+   the ceiling"; anything larger is clamped to the ceiling. Shared by the cache
+   key and the reader so the two can never disagree about what was read. */
+function rowsWanted(want) {
+  return Math.min(Math.max(Number(want) || 0, 0) || SNAPSHOT_MAX_ROWS, SNAPSHOT_MAX_ROWS);
+}
+
+/* True when a cached body can answer a caller that needs `want` rows at
+   `offset`. Two shapes qualify:
+
+   1. A body that covers the WHOLE catalogue (`offset: 0`, `hasMore: false`).
+      It answers every caller, at any offset, because the routes slice it — and
+      it answers the site load that asks for everything, which is the case
+      that was broken.
+   2. A body read AT the caller's own offset that holds at least `want` rows.
+
+   Everything else must be re-read. In particular a page-sized body (24 rows,
+   `hasMore: true`) can no longer answer a whole-catalogue read. */
+function snapshotServes(cached, want, offset) {
+  if (!cached || !Array.isArray(cached.rows) || !cached.rows.length) return false;
+  const cachedOffset = Number(cached.offset) || 0;
+  if (cachedOffset === 0 && cached.hasMore === false) return true;
+  if (cachedOffset !== (Number(offset) || 0)) return false;
+  return cached.rows.length >= want;
+}
+
+/* The keys worth trying for this read, cheapest first: the body sized for this
+   caller, then the whole-catalogue body that can stand in for it. Both lookups
+   are cache reads, so a warm edge still costs zero D1 reads for a page render. */
+function cacheKeyCandidates(version, offset, want) {
+  const keys = [cacheKeyPath(version, offset, want)];
+  if (!offset) {
+    const full = cacheKeyPath(version, 0, SNAPSHOT_MAX_ROWS);
+    if (!keys.includes(full)) keys.push(full);
+  }
+  return keys;
 }
 
 /** True when D1 refused the request because of the account's daily limit. */
@@ -192,8 +255,7 @@ async function buildSnapshot(env, version, { withSettings = true, settingsMap = 
      Any route that genuinely needs everything — the sitemaps, the browser's
      full-catalogue shuffle — asks for the full ceiling, and pays for it once
      per minute per data centre. */
-  const ceiling = SNAPSHOT_MAX_ROWS;
-  const wanted = Math.min(Math.max(Number(want) || 0, 0) || ceiling, ceiling);
+  const wanted = rowsWanted(want);
   /* `want: -1` means "settings only, no rows": /api/settings answers from the
      settings map and never needs a single video. */
   const settingsOnly = Number(want) === SETTINGS_ONLY;
@@ -208,11 +270,24 @@ async function buildSnapshot(env, version, { withSettings = true, settingsMap = 
        without a COUNT, and a COUNT costs every row in the table. The published
        total is therefore stored in settings whenever the catalogue changes
        (refreshCategoryList in db.js) and read from the map we already have —
-       so `total` and `hasMore` stay exact and still cost nothing. */
+       so `total` and `hasMore` stay exact and still cost nothing.
+
+       SETTINGS CAN BE EMPTY, and then this used to publish `rows.length` —
+       the size of the page, not the catalogue. The browser takes
+       `hasMore: false` at face value and stops, which is how 400 videos
+       became 24. A missing stored total now means "count it", cached per
+       version, so the answer is right the first time instead of costing a
+       COUNT on every request. */
     const stored = storedVideoTotal(map);
-    total = stored || (wanted >= ceiling ? await readSnapshotTotal(env) : rows.length);
+    total = stored || (await readTotalCached(env, resolvedVersion || version, rows.length));
   } else {
-    total = rows.length;
+    /* The read asked for one row past `wanted` and did not get it, so there is
+       nothing after this page: the catalogue ends here. That makes the total
+       exact WITHOUT a COUNT — but only when the rows already skipped are added
+       back. `total = rows.length` here reported the SIZE OF THE PAGE for any
+       request that landed on the last page (offset 300 of 400 said "100
+       videos"), which then capped the client's opinion of the catalogue. */
+    total = offset + rows.length;
   }
 
   /* Split in memory from the map already read above: no second statement.
@@ -253,6 +328,11 @@ async function buildSnapshot(env, version, { withSettings = true, settingsMap = 
     version: resolvedVersion || version,
     rows: rows.map(stripDate),
     total,
+    /* Whether rows remain after this page. Carried on the snapshot so a cached
+       body can say "this is the whole catalogue" — the HIT path uses it to
+       answer a caller that asked for more rows than the catalogue holds,
+       instead of treating a complete short read as a poisoned entry. */
+    hasMore: settingsOnly ? false : offset + rows.length < total,
     truncated,
     partial: rows.length < total || truncated,
     offset: settingsOnly ? 0 : offset,
@@ -347,6 +427,56 @@ async function readSnapshotTotal(env) {
   return Number(row && row.total) || 0;
 }
 
+/* The catalogue's real size, counted at most once per version.
+
+   The COUNT is a whole-table walk, so it is cached separately from the row
+   snapshot (which a narrow read fills with only a page) and given a longer
+   TTL: the version changes on every publish, so a stale count is impossible
+   for longer than COUNT_TTL_SECONDS and a fresh count is never more than one
+   write away. `atLeast` is the floor the caller can already prove from the
+   rows it holds, so a failed count can never understate the catalogue. */
+async function readTotalCached(env, version, atLeast = 0) {
+  const floor = Math.max(Number(atLeast) || 0, 0);
+  const cache = cacheApi();
+  const key = version ? TOTAL_COUNT_PATH(version) : "";
+  if (cache && key) {
+    try {
+      const hit = await cache.match(new Request(key, { method: "GET" }));
+      if (hit) {
+        const parsed = await hit.json();
+        const value = Number(parsed && parsed.total);
+        if (Number.isFinite(value) && value >= floor) return Math.trunc(value);
+      }
+    } catch (error) {
+      /* An unreadable cache must never fail a page: fall through to the COUNT. */
+    }
+  }
+  let total = 0;
+  try {
+    total = await readSnapshotTotal(env);
+  } catch (error) {
+    total = 0;
+  }
+  if (!(total >= floor)) total = floor;
+  if (cache && key && total > 0) {
+    try {
+      await cache.put(
+        new Request(key, { method: "GET" }),
+        new Response(JSON.stringify({ total }), {
+          status: 200,
+          headers: {
+            "content-type": "application/json; charset=utf-8",
+            "cache-control": `public, max-age=${COUNT_TTL_SECONDS}`
+          }
+        })
+      );
+    } catch (error) {
+      /* A cache write must never fail the request. */
+    }
+  }
+  return total;
+}
+
 async function readSnapshotPage(env, { limit, offset }) {
   const { results } = await env.DB
     .prepare(
@@ -397,27 +527,37 @@ export async function readCatalogueSnapshot(env, { withSettings = true, allowSta
     }
   }
 
-  /* A snapshot read AT an offset only answers that offset. Keyed by offset, so
-     page 2 can never be served page 1's rows from the memo or the edge. */
-  const key = cacheKeyPath(version || 0, offset);
-  if (memo.body && memo.key === key && Date.now() - memo.at < MEMORY_TTL_SECONDS * 1000) {
+  /* A snapshot read AT an offset only answers that offset, and only when it
+     holds enough rows: see cacheKeyPath/snapshotServes. Keying by offset alone
+     let page 2 be served page 1's rows; keying by offset alone also let a
+     24-row page render answer a 500-row whole-catalogue read. */
+  const wanted = rowsWanted(want);
+  const key = cacheKeyPath(version || 0, offset, wanted);
+  const candidates = cacheKeyCandidates(version || 0, offset, wanted);
+  if (
+    memo.body &&
+    candidates.includes(memo.key) &&
+    snapshotServes(memo.body, wanted, offset) &&
+    Date.now() - memo.at < MEMORY_TTL_SECONDS * 1000
+  ) {
     return { ...memo.body, edge: "MEMORY" };
   }
 
   const cache = cacheApi();
   if (cache) {
-    try {
-      const hit = await cache.match(new Request(key, { method: "GET" }));
-      if (hit) {
+    for (const candidate of candidates) {
+      try {
+        const hit = await cache.match(new Request(candidate, { method: "GET" }));
+        if (!hit) continue;
         const parsed = await hit.json();
-        if (parsed && Array.isArray(parsed.rows) && parsed.rows.length) {
+        if (snapshotServes(parsed, wanted, offset)) {
           const snapshot = { ...parsed, stale: false, edge: "HIT" };
-          memo = { key, at: Date.now(), body: snapshot };
+          memo = { key: candidate, at: Date.now(), body: snapshot };
           return snapshot;
         }
+      } catch (error) {
+        /* An unreadable cache must never fail a page. */
       }
-    } catch (error) {
-      /* An unreadable cache must never fail a page. */
     }
   }
 
@@ -451,9 +591,30 @@ export async function readCatalogueSnapshot(env, { withSettings = true, allowSta
      whole TTL on every edge node that saw it. */
   /* An EMPTY catalogue is never stored: one bad read would pin "no videos" for
      the whole TTL. A narrow page, however, IS stored — under its own key, which
-     already carries the offset — so repeat views of page 3 are free and can
-     never be confused with the full catalogue. */
+     carries both the offset and how many rows the read asked for — so repeat
+     views of page 3 are free and can never be confused with the full
+     catalogue. The stale copy below is only ever a whole-catalogue read for
+     the same reason: a page-sized body served to a site load that needs
+     everything would empty the site. */
   if (!snapshot.rows.length) return snapshot;
+
+  /* There is exactly one stale key, so it may only ever hold a body that
+     answers ANY caller: a whole-catalogue read that ran to the end. */
+  const staleWorthy = !snapshot.hasMore;
+
+  /* WHERE THIS BODY GOES.
+
+     A read from offset 0 that ran to the end of the catalogue holds EVERY row,
+     whatever page size it was asked for (a 500-row request for a 400-row
+     catalogue returns 400). That body belongs under the canonical
+     whole-catalogue key, so every later page render finds it — not under
+     `/w500`, where nothing would look for it and each page view would go back
+     to D1. A read that ended at a LATER offset is not the whole catalogue and
+     keeps its own key. */
+  const storeKey =
+    !snapshot.hasMore && !offset
+      ? cacheKeyPath(version || 0, 0, SNAPSHOT_MAX_ROWS)
+      : key;
 
   const body = JSON.stringify(snapshot);
   if (cache) {
@@ -462,7 +623,7 @@ export async function readCatalogueSnapshot(env, { withSettings = true, allowSta
          this header, and `no-cache`/`s-maxage` would make every lookup come
          back stale (see _lib/edge-store.js). */
       await cache.put(
-        new Request(key, { method: "GET" }),
+        new Request(storeKey, { method: "GET" }),
         new Response(body, {
           status: 200,
           headers: {
@@ -472,17 +633,21 @@ export async function readCatalogueSnapshot(env, { withSettings = true, allowSta
         })
       );
       /* A second, longer-lived copy used ONLY when D1 is refusing requests.
-         Same bytes, separate key so the normal TTL above stays honest. */
-      await cache.put(
-        new Request(staleKey, { method: "GET" }),
-        new Response(body, {
-          status: 200,
-          headers: {
-            "content-type": "application/json; charset=utf-8",
-            "cache-control": `public, max-age=${LIMIT_EXCEEDED_SECONDS}`
-          }
-        })
-      );
+         Same bytes, separate key so the normal TTL above stays honest. Written
+         only by a read that reached the end of the catalogue: it is the one
+         body that can stand in for every caller. */
+      if (staleWorthy) {
+        await cache.put(
+          new Request(staleKey, { method: "GET" }),
+          new Response(body, {
+            status: 200,
+            headers: {
+              "content-type": "application/json; charset=utf-8",
+              "cache-control": `public, max-age=${LIMIT_EXCEEDED_SECONDS}`
+            }
+          })
+        );
+      }
     } catch (error) {
       /* A cache write must never fail the request. */
     }
@@ -490,8 +655,8 @@ export async function readCatalogueSnapshot(env, { withSettings = true, allowSta
   /* If this read started under version 0 (no version cached yet) the copy
      stored above is keyed by the real version. Nothing else needs the 0 key. */
   if (version && cache) {
-    const zeroKey = cacheKeyPath(0, offset);
-    if (zeroKey !== key) {
+    const zeroKey = cacheKeyPath(0, offset, rowsWanted(want));
+    if (zeroKey !== key && zeroKey !== storeKey) {
       try {
         await cache.delete(new Request(zeroKey, { method: "GET" }));
       } catch (error) {
@@ -501,7 +666,7 @@ export async function readCatalogueSnapshot(env, { withSettings = true, allowSta
     }
   }
 
-  memo = { key, at: Date.now(), body: snapshot };
+  memo = { key: storeKey, at: Date.now(), body: snapshot };
   return snapshot;
 }
 
