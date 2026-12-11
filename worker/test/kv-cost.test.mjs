@@ -28,6 +28,11 @@ import { mkdtempSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { execFileSync } from 'node:child_process'
 
+/* The live catalogue size from the namespace (377 v: keys, 375 in idx).
+   This is the number the read bill scales with: a build costs 2N+1 under the
+   old code and N+2 under this one. */
+const CATALOGUE_SIZE = 375
+
 const HERE = dirname(fileURLToPath(import.meta.url))
 const REPO = resolve(HERE, '..', '..')
 const WORKER = join(REPO, 'worker', 'worker.js')
@@ -142,7 +147,7 @@ const flush = async () => { const p = pending; pending = []; await Promise.allSe
 let seq = 0
 const isolate = (path) => import(`${path}?t=${seq++}`).then((m) => m.default)
 
-function catalogue(count = 423) {
+function catalogue(count = CATALOGUE_SIZE) {
   const seed = {}
   const ids = []
   for (let i = 0; i < count; i += 1) {
@@ -467,7 +472,7 @@ async function loadBaseline() {
 
 /* --------------------------------- run ---------------------------------- */
 
-console.log('\n=== KV cost per operation (423-video catalogue, cold view counters) ===')
+console.log(`\n=== KV cost per operation (${CATALOGUE_SIZE}-video catalogue, cold view counters) ===`)
 const after = await measure(WORKER, 'after')
 const before = await loadBaseline() ? await measure(BASELINE_PATH(), 'before') : null
 
