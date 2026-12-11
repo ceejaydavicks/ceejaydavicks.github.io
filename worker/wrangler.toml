@@ -19,12 +19,16 @@
 #   GITHUB_TOKEN, CLOUDFLARE_BUILD_HOOK.
 # ---------------------------------------------------------------------------
 
-name = "bootymansion-catalogue"   # rename if you like
+name = "bootymansionbot"   # MUST match the live Worker; a mismatch publishes a different Worker
 main = "worker.js"
-# Same runtime ceiling as the Pages project: Wrangler 3.x / workerd
-# 1.20250718.0 supports dates up to 2025-07-18. A newer date is rejected when
-# the Worker is published, even though the bundle compiles.
-compatibility_date = "2025-07-18"
+# Set to match the live Worker (bootymansionbot) exactly. The comment that used
+# to live here said 2025-07-18 was the newest date Wrangler 3.x / workerd
+# 1.20250718.0 would accept, and that a newer one is rejected at publish time
+# even though the bundle compiles. The live Worker already runs this date, so
+# the runtime supports it; if a deploy fails with "Unknown internal error
+# occurred" on publish, that stale Wrangler is the cause — upgrade Wrangler
+# rather than lowering this value, which would change the live runtime.
+compatibility_date = "2026-10-31"
 
 # Public *.workers.dev URL. Turn off if you attach a custom domain instead.
 workers_dev = true
@@ -32,12 +36,15 @@ workers_dev = true
 # REQUIRED — the worker stores video records in KV, not in D1.
 [[kv_namespaces]]
 binding = "VIDEOS"
-id = "PASTE_KV_NAMESPACE_ID_HERE"
+id = "8bc56c00d4a74e7f84ef1562a068717e"
 
-# Optional — Workers AI, used only for the caption/hashtag agent. Without it the
-# worker publishes with its deterministic fallback caption. Uncomment to enable.
-# [ai]
-# binding = "AI"
+# Workers AI. The live Worker HAS this binding, so it must stay here: a
+# toml-driven deploy replaces the Worker's whole binding set rather than
+# merging with it. Omit this block and `env.AI` disappears, and the
+# caption/hashtag agents silently fall back to the deterministic caption.
+# The binding needs no id — it is an account-level product binding.
+[ai]
+binding = "AI"
 
 # Optional plain-text variables. Anything secret belongs in `wrangler secret put`.
 # [vars]

@@ -55,21 +55,37 @@ reads/month included at $5. Do not set the TTL to a minute on the free plan.
 
 ---
 
-## 1. Create the KV namespace
+## 1. Check the KV namespace in `wrangler.toml`
 
-```sh
-cd worker
-npx wrangler login
-npx wrangler kv namespace create VIDEOS
-```
-
-Copy the printed `id` into `wrangler.toml`:
+This checkout is already wired to the live Worker, so **do not create a new
+namespace** — `wrangler.toml` points at `bootymansionbot` and its existing
+`VIDEOS` namespace:
 
 ```toml
+name = "bootymansionbot"
+compatibility_date = "2026-10-31"
+
 [[kv_namespaces]]
 binding = "VIDEOS"
-id = "the-id-you-just-got"
+id = "8bc56c00d4a74e7f84ef1562a068717e"
+
+[ai]
+binding = "AI"
 ```
+
+Two things will bite if you change them:
+
+- **`name` must stay `bootymansionbot`.** A different name publishes a
+  *different* Worker and leaves the live one untouched — the deploy exits 0 and
+  looks successful.
+- **Keep the `[ai]` block.** A toml-driven deploy replaces the Worker's whole
+  binding set rather than merging with it, so removing `[ai]` drops `env.AI`
+  and the caption/hashtag agents silently fall back to the deterministic
+  caption. Secrets (`ADMIN_TOKEN`, `BOT_TOKEN`, `WEBHOOK_SECRET`) are *not* in
+  this file and do survive a deploy.
+
+To deploy from scratch instead, `npx wrangler kv namespace create VIDEOS` prints
+an id you can paste in place of the one above.
 
 ## 2. Set the secrets
 
@@ -99,7 +115,7 @@ npx wrangler deploy
 ```
 
 Wrangler prints the URL, e.g.
-`https://bootymansion-catalogue.<your-subdomain>.workers.dev`. Open
+`https://bootymansionbot.<your-subdomain>.workers.dev`. Open
 `.../health` — it should read `AfterDark Telegram bot worker: ok`.
 
 ## 4. Point the bot at it
@@ -108,7 +124,7 @@ Use the **new** bot's token and your actual worker URL:
 
 ```sh
 curl "https://api.telegram.org/bot<NEW_BOT_TOKEN>/setWebhook" \
-  -d "url=https://bootymansion-catalogue.<your-subdomain>.workers.dev/telegram/webhook" \
+  -d "url=https://bootymansionbot.<your-subdomain>.workers.dev/telegram/webhook" \
   -d "secret_token=<WEBHOOK_SECRET>" \
   -d 'allowed_updates=["message","channel_post","edited_message","callback_query"]'
 ```
@@ -164,8 +180,11 @@ this catalogue instead of D1, that is a small change behind a config constant
   different: they are *referenced*, never uploaded, so size does not matter.
 - **No storage cost.** Scraped files play through the worker's streaming proxy
   from wherever they already live.
-- **Workers AI is optional.** Without the `[ai]` binding the worker publishes with
-  its built-in fallback caption instead of an AI-written one.
+- **Workers AI is bound here, not optional.** The live Worker has `env.AI`, and
+  `wrangler.toml` declares `[ai]` so a deploy does not drop it. The worker
+  degrades gracefully without it — it publishes its built-in fallback caption
+  instead of an AI-written one — but that fallback is silent, so a missing
+  binding looks like "the AI stopped working", not like a config error.
 - **Accounts the bot may publish from:** anything in `ALLOWED_USER_IDS`, plus
   channel posts from `ALLOWED_CHANNEL_IDS` when added.
 
