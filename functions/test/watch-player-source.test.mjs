@@ -190,6 +190,73 @@ console.log("\n=== the server hands the source over with the page ===");
     !/id="watch-source"/.test(none), "absent, so the client reports it honestly");
 }
 
+console.log("\n=== the player must not depend on JavaScript running ===");
+{
+  /* THE FAILURE THIS PINS: a new watch.js was served beside a stale, cached
+     watch-url.js. It imported hasPlayableSource, the old file did not export
+     it, linking threw a SyntaxError — and a module that fails to LINK executes
+     NOTHING, so the page froze on its skeleton. Also, before this change the
+     <video> existed only after watch.js ran, so any script failure at all meant
+     no player. */
+  const { renderWatchHtml } = await import("../_lib/seo-page.js");
+  const { readFileSync } = await import("node:fs");
+  const shell = readFileSync(new URL("../../watch/index.html", import.meta.url), "utf8");
+  const url = new URL("https://bootymansion.com/watch/83-t");
+  const target = { id: "83", canonical: true, legacy: false };
+  const row = { ...ROWS.bot, thumbnail_url: "/t.jpg", tag: "Homemade", caption: "" };
+
+  const html = await renderWatchHtml({}, url, shell, target, row);
+  const video = /<video[^>]*>/.exec(html);
+  check("the server writes a <video> element", Boolean(video), video ? video[0].slice(0, 60) : "MISSING");
+  check("it carries the playable source",
+    /<source src="https:\/\/bootymansionbot[^"]*stream\.mp4"/.test(html),
+    "the bot stream");
+  check("it is usable without a script (controls + playsinline)",
+    Boolean(video) && /controls/.test(video[0]) && /playsinline/.test(video[0]),
+    "native controls");
+  /* Assert the ATTRIBUTE, not a substring: the shell's skeleton carries
+     aria-hidden="true", so a plain /hidden/ match reports success even when the
+     element is still visible. `\shidden` cannot match aria-hidden. */
+  const skelTag = (h) => (/<div[^>]*id="watch-skeleton"[^>]*>/i.exec(h) || [])[0] || "";
+  const isHidden = (h) => /\shidden(?=[\s>])/.test(skelTag(h));
+  check("the skeleton is hidden by the server, not by a script",
+    isHidden(html), `tag: ${skelTag(html).slice(0, 70)}`);
+  check("exactly one player element (no duplicate id)",
+    (html.match(/id="watch-player"/g) || []).length === 1, "one");
+
+  /* An embed-only or unplayable row must NOT get a <video>. */
+  const embedOnly = await renderWatchHtml({}, url, shell, target,
+    { ...row, video_url: "", embed_url: "https://example.com/embed/1" });
+  check("an embed-only row gets no <video>",
+    !/<video[^>]*controls/.test(embedOnly), "the iframe path handles it");
+
+  const dead = await renderWatchHtml({}, url, shell, target,
+    { ...row, video_url: "", embed_url: "" });
+  check("a row with nothing to play gets no <video>",
+    !/<video[^>]*controls/.test(dead), "none");
+  check("and is not marked as still loading",
+    !isHidden(dead), "skeleton left visible so the script can report why");
+}
+
+console.log("\n=== watch.js imports nothing a stale watch-url.js might lack ===");
+{
+  const { readFileSync } = await import("node:fs");
+  const src = readFileSync(new URL("../../assets/watch.js", import.meta.url), "utf8");
+  const specifiers = [...src.matchAll(/import\s*\{([^}]+)\}\s*from\s*"\.\/watch-url\.js"/g)]
+    .flatMap((m) => m[1].split(",").map((x) => x.trim()).filter(Boolean));
+  check("it imports exactly one name", specifiers.length === 1, specifiers.join(", "));
+  check("and that name is watchPathFor, which every version defines",
+    specifiers.length === 1 && specifiers[0] === "watchPathFor", specifiers[0] || "none");
+
+  /* The other side: the helpers it stopped importing must still exist here. */
+  const url = readFileSync(new URL("../../assets/watch-url.js", import.meta.url), "utf8");
+  check("watch-url.js keeps the shared definitions for the home page",
+    /export function safeMediaUrl/.test(url) &&
+    /export function hasPlayableSource/.test(url) &&
+    /export function isLeanRow/.test(url),
+    "still exported");
+}
+
 const failures = results.filter((r) => !r.ok);
 console.log(`\n${results.length - failures.length}/${results.length} checks passed`);
 if (failures.length) {

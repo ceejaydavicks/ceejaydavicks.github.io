@@ -48,6 +48,15 @@ import {
 } from "./seo-data.js";
 import { absoluteImageUrl, watchMeta } from "./watch-meta.js";
 
+/* Does this row carry something the <video> element can be pointed at?
+   Mirrors hasPlayableSource() in assets/watch-url.js — the server and the
+   browser must agree on "this video is playable" or the page and its script
+   will disagree about whether to render a player at all. */
+function hasPlayableSource(row) {
+  if (!row) return false;
+  return Boolean(String(row.video_url || "").trim() || String(row.embed_url || "").trim());
+}
+
 const PLACEHOLDER = "/assets/embed-placeholder.webp";
 
 /* How many server-rendered cards a list page needs. The crawler sees these;
@@ -146,6 +155,49 @@ function playerSourceJson(row) {
   if (!payload.video_url && !payload.embed_url) return "";
   const json = JSON.stringify(payload).replace(/</g, "\\u003c");
   return `<script type="application/json" id="watch-source">${json}</script>`;
+}
+
+/* THE PLAYER ITSELF, IN THE SERVER'S OWN HTML.
+   ---------------------------------------------------------------------------
+   The player used to be built ONLY by assets/watch.js. That made playback
+   depend on a JavaScript module that is fetched by the browser as a module
+   graph: watch.js imports from ./watch-url.js, and a module that fails to LINK
+   executes nothing at all. A newer watch.js served beside an older cached
+   watch-url.js is enough to do it (their URLs carry no version, so a stale copy
+   survives a deploy), and the result is not "the video does not play" — it is a
+   page where no script ran, frozen on its skeleton.
+
+   So the server writes the <video> itself. The bytes stream even if every
+   script on the page fails. watch.js still runs and still upgrades this element
+   (poster, ad-free source fallbacks, its own error handling, its own controls
+   overlay) by ADOPTING it rather than replacing it, so an in-flight request is
+   never thrown away. It is no longer REQUIRED for a video to play.
+
+   `controls` is deliberately present here: without a script there is no play
+   button and no other way to start the clip, and native controls are the only
+   honest fallback. watch.js leaves them on and adds its own overlay button.
+
+   Returns { html, rendered } so the caller knows whether the skeleton may be
+   hidden — the two decisions must never disagree. */
+function fillPlayerVideo(html, row) {
+  const empty = { html, rendered: false };
+  if (!hasPlayableSource(row)) return empty;
+  const raw = String(row.video_url || "").trim();
+  /* An embed-only row is played by the iframe branch in watch.js; a <video>
+     with no src would only add a second, broken thing to the page. */
+  if (!raw) return empty;
+
+  const slot = /(<div[^>]*id="watch-player"[^>]*>)([\s\S]*?)(<\/div>)/;
+  const match = slot.exec(String(html));
+  if (!match || match[2].trim()) return empty;
+
+  const url = escapeAttr(raw);
+  const label = escapeAttr(`${row.title || "Video"} video`);
+  const video = `<video controls playsinline preload="metadata" aria-label="${label}"><source src="${url}" type="video/mp4"/></video>`;
+  return {
+    html: String(html).replace(slot, (whole, open, inner, close) => `${open}${video}${close}`),
+    rendered: true
+  };
 }
 
 function fillPlayerSource(html, row) {
@@ -574,6 +626,18 @@ export async function renderWatchHtml(env, url, html, target, row) {
   if (row) out = markPlayerId(out, row.id);
   /* The playable URL, so the player needs no request to learn it. */
   if (row) out = fillPlayerSource(out, row);
+  /* And the player itself, so it plays even if no script runs. */
+  if (row) {
+    const player = fillPlayerVideo(out, row);
+    out = player.html;
+    /* The skeleton belongs to the static shell and is normally hidden by
+       watch.js. With the player already rendered there is nothing left to wait
+       for, so hide it here too: if every script on the page fails, the visitor
+       gets the video instead of a skeleton. `[hidden]` is already
+       `display:none !important` in the stylesheet, so this needs no CSS and no
+       `:has()` support. */
+    if (player.rendered) out = hideById(out, "watch-skeleton");
+  }
 
   /* "More like this": newest-first, without the video itself. Served from the
      shared snapshot — 60 rows from D1 on every watch page was a large part of
