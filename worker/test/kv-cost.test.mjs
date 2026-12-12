@@ -45,11 +45,15 @@ function makeKV(seed = {}) {
   const data = new Map(Object.entries(seed))
   const stats = { reads: 0, writes: 0, deletes: 0, miss: 0, hit: 0 }
   const hot = new Map() // KV's own ~60 s value cache at the edge
+  /* Which keys missed. A not_found is billed exactly like a hit, so the
+     name of the key that missed matters more than the count. */
+  const missing = []
 
   return {
     stats,
     data,
-    reset() { Object.assign(stats, { reads: 0, writes: 0, deletes: 0, miss: 0, hit: 0 }) },
+    missing,
+    reset() { Object.assign(stats, { reads: 0, writes: 0, deletes: 0, miss: 0, hit: 0 }); missing.length = 0 },
 
     async get(key, opts = {}) {
       if (Array.isArray(key)) {
@@ -68,6 +72,7 @@ function makeKV(seed = {}) {
       }
       if (!data.has(key)) {
         stats.miss += 1
+        missing.push(key)
         if (ttl > 0) hot.set(key, { value: null, at: Date.now() })
         return null
       }
@@ -264,7 +269,9 @@ async function tests() {
     await flush()
     check('cold feed builds the whole catalogue', coldBody.videos.length === ids.length, `${coldBody.videos.length}/${ids.length}`)
     check('cold feed reports MISS', cold.headers.get('x-feed-cache') === 'miss', cold.headers.get('x-feed-cache'))
-    check('cold feed writes at most the build tag', kv.stats.writes <= 1, `${kv.stats.writes} write(s)`)
+    /* A cold build now also materialises the coalesced payload, which is the
+       whole point: ~380 reads on the write side instead of on every read. */
+    check('cold feed writes at most the payload + build tag', kv.stats.writes <= 2, `${kv.stats.writes} write(s)`)
 
     kv.reset()
     const warm = await req(await isolate(WORKER), env, '/api/videos')
@@ -276,6 +283,54 @@ async function tests() {
     check('warm feed on a new isolate costs at most 1 KV read', kv.stats.reads <= 1, `${kv.stats.reads} read(s)`)
     check('warm feed writes nothing', kv.stats.writes === 0, `${kv.stats.writes} write(s)`)
     check('warm body is byte-identical to cold', JSON.stringify(coldBody) === JSON.stringify(warmBody))
+
+    /* THE READ CEILING.
+       This is the number the whole change exists to move. A cold build against
+       a warm payload must cost a fixed handful of reads, NOT one per video —
+       the live catalogue is ~380 videos and the old build cost 2N+1. If this
+       assertion ever fails, someone has reintroduced a per-record read on the
+       feed path and the daily quota is about to go with it. */
+    makeCaches()
+    // A published catalogue always has a tag; seed one so this measures the
+    // steady state rather than the first-ever request to a new namespace.
+    kv.data.set('feed:tag', 'ceiling-tag')
+    kv.reset()
+    const ceiling = await req(await isolate(WORKER), env, '/api/videos')
+    await ceiling.json()
+    await flush()
+    check('cold feed with a warm payload costs at most 2 KV reads',
+      kv.stats.reads <= 2, `${kv.stats.reads} read(s) for ${ids.length} videos`)
+    check('cold feed with a warm payload has no not-found reads',
+      kv.stats.miss === 0, `${kv.stats.miss} not_found [${kv.missing.join(', ')}]`)
+
+    /* A missing payload must self-heal, not stay expensive: one rebuild, and
+       the very next isolate is back under the ceiling. */
+    makeCaches()
+    // delete() and not data.delete(): the mock keeps an edge value-cache, and a
+    // real KV delete invalidates it. data.delete() alone leaves a hot entry
+    // behind and the rebuild would never happen.
+    await kv.delete('feed:payload')
+    kv.reset()
+    const healing = await req(await isolate(WORKER), env, '/api/videos')
+    const healingBody = await healing.json()
+    await flush()
+    check('missing payload still serves the whole catalogue',
+      healingBody.videos.length === ids.length, `${healingBody.videos.length}/${ids.length}`)
+    const rebuildCost = kv.stats.reads
+    check('missing payload rebuilds once and writes the payload back',
+      kv.data.has('feed:payload'), kv.data.has('feed:payload') ? 'healed' : 'not healed')
+
+    makeCaches()
+    kv.reset()
+    const afterHeal = await req(await isolate(WORKER), env, '/api/videos')
+    await afterHeal.json()
+    await flush()
+    check('the rebuild is a one-off: next isolate is back under the ceiling',
+      kv.stats.reads <= 2, `${rebuildCost} once, then ${kv.stats.reads}`)
+
+    // Sanity: prove the ceiling is not passing because the catalogue shrank.
+    check('read ceiling is measured against a full catalogue',
+      ids.length >= 300, `${ids.length} videos`)
 
     // the cached key does not exist at all
     makeCaches()
@@ -418,8 +473,15 @@ async function tests() {
       sourceUrl: 'https://example.test/n.mp4', thumbUrl: 'https://example.test/n.jpg',
     }))
     kv.data.set('idx', JSON.stringify([newId, ...ids]))
+    /* A publish now rewrites the coalesced payload AND rotates the tag. The
+       real path is markCatalogChanged -> writeFeedPayload + put(feed:tag).
+       Simulating only the index here would be testing a world where the
+       payload does not exist, which is not the world this code runs in. */
+    await kv.delete('feed:payload')
+    await req(await isolate(WORKER), env, '/api/videos'); await flush()
     // A publish runs markCatalogChanged, which rotates the tag (one KV write).
     kv.data.set('feed:tag', `rot${Date.now()}`)
+    makeCaches()
 
     const after = await (await req(await isolate(WORKER), env, '/api/videos')).json()
     await flush()
@@ -438,6 +500,10 @@ async function tests() {
 
     kv.reset()
     await req(w, env, '/api/videos'); await flush()
+    /* The first build materialises feed:payload (one write); after that a feed
+       render must not write anything at all. */
+    kv.reset()
+    await req(await isolate(WORKER), env, '/api/videos'); await flush()
     const buildWrites = kv.stats.writes
     check('rendering the feed does not write per view', buildWrites <= 1, `${buildWrites} write(s) (tag only)`)
 
