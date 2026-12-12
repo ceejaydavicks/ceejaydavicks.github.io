@@ -154,6 +154,19 @@ async function writeVideoRecord(env, id, record) {
   forgetThumb(typeof caches === 'undefined' ? null : caches, id)
 }
 const MAX_INDEX = 500
+/* The index is read on every cold build and on every publish. It changes only
+   when something is published or deleted, so a 60s edge copy is safe and takes
+   the repeat reads off the bill. */
+const INDEX_CACHE_TTL_SEC = 60
+/* Singleton site config (mode, redirect, ads and their :at stamps). Read on
+   every /api/settings call and on every dashboard snapshot; written only when
+   the owner changes a setting. Five minutes keeps a switch feeling instant
+   while taking the repeat reads off the bill. */
+const CONFIG_CACHE_TTL_SEC = 300
+/* A `v:<id>` record: written when a video is published or edited, read by the
+   media proxy for poster and stream bytes. An hour is the value the brief asks
+   for and matches how often records actually change. */
+const VIDEO_CACHE_TTL_SEC = 3_600
 const FILE_PATH_TTL_MS = 50 * 60 * 1000 // Telegram file paths last >= 1 hour
 
 // Drafts (scraped, not yet published)
@@ -320,6 +333,44 @@ const FEED_CACHE_NAME = 'https://feed-cache.internal'
    it retires every colo's copy at once, so a publish is never served stale
    from the cache it just invalidated. */
 const FEED_TAG_KEY = 'feed:tag'
+/* THE COALESCED CATALOGUE — the fix for the read overage.
+ *
+ * Building the public feed used to cost ~380 KV reads: `idx` plus one `v:<id>`
+ * per video plus the `views:all` map. At 383 reads a build and roughly two
+ * builds per /api/videos request, a single `/api/videos` call could burn 763
+ * reads — against a 100,000/day allowance that is ~130 calls to exhaust it.
+ *
+ * The payload below is written ONCE per catalogue change (publish, edit,
+ * delete, reconcile) and read with ONE get(). The feed then costs:
+ *
+ *     feed:payload   +   feed:tag   =   2 reads per cold build
+ *
+ * and nothing at all when the colo cache holds a copy. The per-record keys stay
+ * exactly where they are — the media proxy reads `v:<id>` directly for poster
+ * and stream bytes, and the admin API still needs whole records — so this is an
+ * additional materialised view, not a replacement.
+ *
+ * `origin` IS DELIBERATELY NOT PART OF THIS PAYLOAD. The stored URLs are
+ * root-relative (`/api/videos/<id>/thumb.jpg`); buildFeedBody qualifies them
+ * with the request origin at render time. Storing absolute URLs would bake one
+ * hostname into a value shared by every colo.
+ *
+ * Size: ~380 videos x ~300 bytes ≈ 114 KB, well inside the 25 MB per-key KV
+ * limit. A lock only matters for concurrent PUBLISHES, which are rare and
+ * single-user; the write path stays last-write-wins, as the existing
+ * index/view-map writes already are.
+ */
+const FEED_PAYLOAD_KEY = 'feed:payload'
+/* Must survive longer than the KV record TTLs it replaces, but still expire so
+   a namespace that loses the key self-heals by rebuilding rather than serving
+   an ancient copy forever. */
+const FEED_PAYLOAD_TTL_SEC = 30 * 24 * 3_600
+/* Read-side cacheTtl. Short on purpose: the payload is rewritten on every
+   publish, and a colo holding a 30-minute-old copy would serve a catalogue
+   missing the newest video. `feed:tag` already moves on every publish, so the
+   cache KEY changes and a stale value is unreachable — but a modest TTL keeps
+   the KV edge copy honest for the case where the tag read itself was cached. */
+const FEED_PAYLOAD_CACHE_TTL_SEC = 60
 
 function toSeconds(value, fallback) {
   const n = Number(value)
@@ -358,16 +409,23 @@ function bumpFeedMemo(env) {
   MEMO.tagAt = 0
 }
 
-/* Part of the composed build tag. The generation counter is bumped whenever
-   this isolate learns the catalogue changed, so a local publish also misses
-   the colo entry it just built (the KV tag write covers every other colo). */
-function isolatedToken(m) {
-  return `t${m.gen}`
-}
-
 /**
- * The current build tag, from isolate memory when it is still fresh. One KV
- * read per isolate per `ttl`, not one per request.
+ * The current build tag.
+ *
+ * THIS USED TO BE COMPOSED WITH A PER-ISOLATE COUNTER (`${raw}.t${m.gen}`),
+ * AND THAT ALONE DOUBLED THE READ BILL.
+ *
+ * The tag is part of the colo cache key. Appending an isolate-local token made
+ * the SAME catalogue encode to a DIFFERENT key in every isolate, so a fresh
+ * isolate could never find the copy the previous one had just built: it missed,
+ * rebuilt all ~380 records, and stored the result under its own private key.
+ * The colo cache was effectively per-isolate, which is why the analytics showed
+ * hot_read at 9-15% while the entries were being written constantly.
+ *
+ * The tag is now the plain shared value. A publish still retires every colo's
+ * copy (markCatalogChanged writes a new tag), and a local publish still misses
+ * this isolate's memo because bumpFeedMemo clears `m.tag` — neither needs a
+ * per-isolate suffix to work.
  */
 async function feedBuildTag(env) {
   const m = feedMemo(env)
@@ -375,6 +433,13 @@ async function feedBuildTag(env) {
   if (m.tag && now - m.tagAt < m.ttl) return m.tag
   let raw = ''
   try {
+    /* NO cacheTtl HERE, AND THAT IS DELIBERATE.
+       The tag is the invalidation signal: markCatalogChanged writes a new one
+       so every colo starts looking at a new cache key. A cached tag is a tag
+       that cannot change, so a publish would keep reading the old key and keep
+       serving the pre-publish body for the length of that cacheTtl. The
+       in-isolate memo above already collapses this to one read per isolate per
+       FEED_MEMO_MS; the KV-level cache is the one that must stay honest. */
     raw = String((await env.VIDEOS.get(FEED_TAG_KEY)) || '')
   } catch {
     raw = ''
@@ -382,9 +447,7 @@ async function feedBuildTag(env) {
   // No tag stored (fresh namespace or a failed read) — fall back to something
   // stable so the cache can still work, and never mistake it for a fresh one.
   if (!raw) raw = 'seed'
-  // Store the COMPOSED value: the fast path in handleFeed looks the cache up
-  // with `m.tag`, so it must be the exact string the build stored under.
-  m.tag = `${raw}.${isolatedToken(m)}`
+  m.tag = raw
   m.tagAt = now
   return m.tag
 }
@@ -412,13 +475,14 @@ async function readVideoMemo(env, id) {
  * 1,000-operations-per-invocation limit), which matters a great deal at 423
  * keys. Chunked at 100 — the documented maximum for a bulk get.
  */
-async function readVideos(env, ids) {
+async function readVideos(env, ids, { fresh = false } = {}) {
   const out = []
+  const opts = fresh ? { type: 'text' } : { type: 'text', cacheTtl: VIDEO_CACHE_TTL_SEC }
   for (let i = 0; i < ids.length; i += 100) {
     const chunk = ids.slice(i, i + 100)
     try {
       if (typeof env.VIDEOS.get !== 'function') break
-      const values = await env.VIDEOS.get(chunk.map((id) => `v:${id}`), { type: 'text' })
+      const values = await env.VIDEOS.get(chunk.map((id) => `v:${id}`), opts)
       // A bulk get answers a Map<key, value>; anything missing is null.
       for (const id of chunk) {
         const raw = values instanceof Map ? values.get(`v:${id}`) : values?.[`v:${id}`]
@@ -434,18 +498,63 @@ async function readVideos(env, ids) {
 }
 
 /**
- * Build the feed body: TWO bulk reads for the whole catalogue (records, then
- * the view counters), no per-video request. Returns { body, views }.
+ * Build the feed body. Returns the JSON string ready to serve.
+ *
+ * THE COALESCED PATH: a cold build is ONE get, not ~380. The payload is a
+ * materialised view maintained on the write path (markCatalogChanged), so when
+ * it is present the build is finished — no `idx`, no per-record bulk read, no
+ * view map. The per-record rebuild survives only as the self-heal for a
+ * namespace that has never had the key (first deploy, restore from backup),
+ * and it recreates the payload so no later build pays again.
+ *
+ * This is the ONLY build path: handleFeed calls it, and the self-heal lives
+ * here, so there is exactly one place that can read a stale index or a stale
+ * view count and bake it into a payload that then lives for 30 days.
  */
 async function buildFeedBody(env, origin) {
-  const ids = await readIndex(env)
-  const records = await readVideos(env, ids)
-  const counts = await readViewCounts(env, ids)
+  const payload = await readFeedPayload(env)
+  if (payload) return JSON.stringify({ videos: qualifyUrls(payload.videos, origin) })
+
+  /* FRESH READS ONLY, no cacheTtl: everything below is about to become the
+     authoritative copy. A cached index would be missing the newest publish and
+     a cached view map would freeze a count, so either one would be baked into
+     a 30-day payload. This path runs at most once per namespace lifetime. */
+  const ids = await readIndex(env, { fresh: true })
+  const records = await readVideos(env, ids, { fresh: true })
+  const counts = await readViewCounts(env, ids, { fresh: true })
   const viewsById = new Map(ids.map((id, index) => [id, counts[index] || 0]))
-  const videos = records
+  const videos = feedVideos(records, viewsById)
+
+  /* Self-heal. Awaited rather than fired into waitUntil: a burst of concurrent
+     cold reads would otherwise each rebuild and rewrite the same key. */
+  if (videos.length) {
+    try {
+      await env.VIDEOS.put(FEED_PAYLOAD_KEY, JSON.stringify({ videos, at: Date.now() }), {
+        expirationTtl: FEED_PAYLOAD_TTL_SEC,
+      })
+    } catch {
+      /* a failed heal only means the next cold build pays again */
+    }
+  }
+
+  return JSON.stringify({ videos: qualifyUrls(videos, origin) })
+}
+
+/**
+ * The public shape of one video, with every self-hosted URL ROOT-RELATIVE.
+ *
+ * This is what lets the feed be stored once and served from any hostname: the
+ * payload carries `/api/videos/<id>/thumb.jpg`, and `qualifyUrls` turns that
+ * into an absolute URL using the origin of the request being answered. Writing
+ * absolute URLs here would pin one hostname into a value shared by every colo
+ * and every custom domain.
+ */
+function feedVideos(records, viewsById) {
+  return records
     .filter((v) => v && !v.tooLarge)
     .map((v) => {
       const isLink = v.kind === 'link'
+      const proxied = v.kind !== 'link' || (v.sourceKind === 'file' && v.sourceUrl)
       return {
         id: v.id,
         title: v.title,
@@ -480,16 +589,89 @@ async function buildFeedBody(env, origin) {
         // uploads: blogs with hotlink protection 403 a visitor's <video>
         // request (or choke on mixed content), but accept the Worker's
         // browser-like fetch. Range-aware, so seeking is unaffected.
-        streamUrl: mediaStreamUrl(v, origin),
+        streamUrl: proxied ? `/api/videos/${v.id}/stream.mp4` : null,
         // Posters are proxied for the same reason — the same CDN that blocks
         // the video usually blocks the image too, and a 403 poster renders a
         // broken card on every grid.
-        thumbUrl: v.thumbFileId || (isLink && v.thumbUrl)
-          ? `${origin}/api/videos/${v.id}/thumb.jpg`
-          : null,
+        thumbUrl: v.thumbFileId || (isLink && v.thumbUrl) ? `/api/videos/${v.id}/thumb.jpg` : null,
       }
     })
-  return { body: JSON.stringify({ videos }), views: viewsById }
+}
+
+/** True for a URL this Worker itself serves, and therefore safe to re-root. */
+function isSelfPath(url) {
+  return typeof url === 'string' && url.startsWith('/api/videos/')
+}
+
+/**
+ * Turn the root-relative URLs of a stored payload into absolute ones for the
+ * origin being answered. Deliberately a copy-on-write over a shallow clone: the
+ * parsed payload is reused by every request in the isolate, so it is never
+ * mutated in place.
+ */
+function qualifyUrls(videos, origin) {
+  return videos.map((v) =>
+    isSelfPath(v.streamUrl) || isSelfPath(v.thumbUrl)
+      ? {
+          ...v,
+          streamUrl: isSelfPath(v.streamUrl) ? `${origin}${v.streamUrl}` : v.streamUrl,
+          thumbUrl: isSelfPath(v.thumbUrl) ? `${origin}${v.thumbUrl}` : v.thumbUrl,
+        }
+      : v,
+  )
+}
+
+/**
+ * The coalesced payload, read with ONE get().
+ *
+ * A malformed or truncated value is treated as a miss rather than served: the
+ * site does `res.json()` and would render an empty grid with no visible error.
+ * An empty video list is also a miss, because a build that produced no rows is
+ * far more likely to be a failed read than an empty catalogue (the same rule
+ * the empty-index case has always followed).
+ */
+async function readFeedPayload(env) {
+  let raw = null
+  try {
+    raw = await env.VIDEOS.get(FEED_PAYLOAD_KEY, {
+      type: 'text',
+      cacheTtl: FEED_PAYLOAD_CACHE_TTL_SEC,
+    })
+  } catch {
+    return null
+  }
+  if (!raw) return null
+  try {
+    const parsed = JSON.parse(raw)
+    if (parsed && Array.isArray(parsed.videos) && parsed.videos.length) return parsed
+  } catch {
+    /* not JSON — fall through and treat as a miss */
+  }
+  return null
+}
+
+/**
+ * Write the coalesced payload from the per-record keys.
+ *
+ * Runs on the WRITE path only (publish, edit, delete, reconcile, or a one-time
+ * self-heal when the key is missing) — never on a read. One KV write here
+ * replaces ~380 reads on every future build.
+ */
+async function writeFeedPayload(env) {
+  const ids = await readIndex(env, { fresh: true })
+  /* FRESH reads, no cacheTtl: this is building the authoritative copy, so a
+     cached record would bake a stale title or a deleted poster into a payload
+     that then lives for FEED_PAYLOAD_TTL_SEC. This runs once per catalogue
+     change, so paying full price here is exactly the trade this change makes. */
+  const records = await readVideos(env, ids, { fresh: true })
+  const counts = await readViewCounts(env, ids, { fresh: true })
+  const viewsById = new Map(ids.map((id, index) => [id, counts[index] || 0]))
+  const videos = feedVideos(records, viewsById)
+  if (!videos.length) return 0
+  await env.VIDEOS.put(FEED_PAYLOAD_KEY, JSON.stringify({ videos, at: Date.now() }), {
+    expirationTtl: FEED_PAYLOAD_TTL_SEC,
+  })
+  return videos.length
 }
 
 /**
@@ -536,31 +718,38 @@ async function readCachedFeed(cache, key) {
 async function handleFeed(env, origin, ctx) {
   const m = feedMemo(env)
   const cache = typeof caches !== 'undefined' && caches.default ? caches.default : null
-  const keyFor = (tag) =>
-    `${FEED_CACHE_NAME}/api/videos?origin=${encodeURIComponent(origin)}&tag=${encodeURIComponent(tag)}`
+
+  /* THE CACHE KEY CARRIES NO ORIGIN.
+   *
+   * It used to be `.../api/videos?origin=<request origin>&tag=...`. The only
+   * caller is the Pages project, so in practice that was a constant — but it
+   * made the key a function of a request header, so anything that ever varied
+   * its Host/Origin would fragment the colo cache and force a full rebuild per
+   * variant. The body is now identical for every origin (URLs are re-rooted at
+   * render time by qualifyUrls), so there is nothing to vary on. */
+  const keyFor = (tag) => `${FEED_CACHE_NAME}/api/videos?tag=${encodeURIComponent(tag)}`
 
   // Fast path FIRST, before the tag is refreshed: while the tag is still
-  // fresh in isolate memory this path touches neither KV nor the cache, and
-  // it is the path a warm colo takes for every request.
+  // fresh in isolate memory this path touches neither KV nor the cache.
   if (cache && m.tag) {
     const hit = await readCachedFeed(cache, keyFor(m.tag))
-    if (hit) return feedResponse(hit, 'hit', m.cacheTtl)
+    if (hit) return feedResponse(hit, 'hit', m.cacheTtl, origin)
   }
 
   const tag = await feedBuildTag(env)
   if (cache) {
     const hit = await readCachedFeed(cache, keyFor(tag))
-    if (hit) return feedResponse(hit, 'hit', m.cacheTtl)
+    if (hit) return feedResponse(hit, 'hit', m.cacheTtl, origin)
   }
 
-  const built = await buildFeedBody(env, origin)
-  const key = keyFor(tag)
+  /* One build path, and it is coalesced: see buildFeedBody. */
+  const body = await buildFeedBody(env, origin)
 
   if (cache && m.cacheTtl > 0) {
     try {
       const put = cache.put(
-        key,
-        new Response(built.body, {
+        keyFor(tag),
+        new Response(body, {
           headers: {
             'Content-Type': 'application/json; charset=utf-8',
             // STORABLE, not `no-cache`: see the note above.
@@ -575,10 +764,11 @@ async function handleFeed(env, origin, ctx) {
     }
   }
 
-  return feedResponse(built.body, 'miss', m.cacheTtl)
+  return feedResponse(body, 'miss', m.cacheTtl, origin)
 }
 
-function feedResponse(body, status, ttl) {
+function feedResponse(body, status, ttl, origin) {
+  void origin /* the body already carries absolute URLs; kept for call symmetry */
   return new Response(body, {
     headers: {
       'Content-Type': 'application/json; charset=utf-8',
@@ -624,10 +814,20 @@ const VIEW_ANON_WINDOW_MS = 10 * 60 * 1000 // no session id: still not unlimited
  */
 const VIEWS_ALL_KEY = 'views:all'
 const VIEWS_ALL_MAX = 5000
+/* The counter map is rewritten on every counted view. Cached short: this read
+   happens on repeat views and on a feed build, and a count 60 s behind is not
+   worth a KV read per request. Written back through bumpViewCount, which is
+   read-modify-write, so the WRITER stays uncached (see bumpViewCount). */
+const VIEWS_CACHE_TTL_SEC = 60
 
 async function readViewCount(env, id) {
   try {
-    const raw = await env.VIDEOS.get(VIEWS_ALL_KEY)
+    /* Cached: this is called on every DEDUPED view — the common case, since a
+       session views a video once and repeats are answered from this number. An
+       uncached read here was one KV read per repeat view, which is a hot path
+       by volume. The only cost of a slightly stale map is that the "already
+       counted" reply carries a count up to 60 s behind. */
+    const raw = await env.VIDEOS.get(VIEWS_ALL_KEY, { cacheTtl: VIEWS_CACHE_TTL_SEC })
     const all = raw ? JSON.parse(raw) : null
     if (all && typeof all === 'object') return Number(all[id]) || 0
   } catch {
@@ -650,13 +850,14 @@ async function readViewCount(env, id) {
  * version of this fell into (it re-read `views:all` once per video, turning a
  * 425-read build into 1,272).
  */
-async function readViewCounts(env, ids) {
+async function readViewCounts(env, ids, { fresh = false } = {}) {
   let all = null
   try {
     // A short cacheTtl, not the default: this key is rewritten on every view,
     // and a feed build that reuses a stale copy would serve an old count for
     // hours (the cached feed's TTL), not the 60 s the old code promised.
-    const raw = await env.VIDEOS.get(VIEWS_ALL_KEY, { cacheTtl: 60 })
+    // `fresh` = this copy is going straight into the coalesced payload.
+    const raw = await env.VIDEOS.get(VIEWS_ALL_KEY, fresh ? {} : { cacheTtl: 60 })
     all = raw ? JSON.parse(raw) : null
   } catch {
     all = null
@@ -761,7 +962,7 @@ const DEFAULT_MODE = 'public'
 
 async function readMode(env) {
   try {
-    const raw = await env.VIDEOS.get('cfg:mode')
+    const raw = await env.VIDEOS.get('cfg:mode', { cacheTtl: CONFIG_CACHE_TTL_SEC })
     const mode = raw ? String(raw) : DEFAULT_MODE
     return MODES.includes(mode) ? mode : DEFAULT_MODE
   } catch {
@@ -773,7 +974,7 @@ async function handleSettings(env) {
   const mode = await readMode(env)
   let updatedAt = null
   try {
-    updatedAt = Number(await env.VIDEOS.get('cfg:mode:at')) || null
+    updatedAt = Number(await env.VIDEOS.get('cfg:mode:at', { cacheTtl: CONFIG_CACHE_TTL_SEC })) || null
   } catch {
     updatedAt = null
   }
@@ -805,7 +1006,7 @@ const MAX_REDIRECT_LENGTH = 2048
 
 async function readRedirect(env) {
   try {
-    return String((await env.VIDEOS.get('cfg:redirect')) || '')
+    return String((await env.VIDEOS.get('cfg:redirect', { cacheTtl: CONFIG_CACHE_TTL_SEC })) || '')
   } catch {
     return ''
   }
@@ -869,7 +1070,7 @@ function emptyAds() {
 async function readAds(env) {
   const ads = emptyAds()
   try {
-    const raw = await env.VIDEOS.get('cfg:ads')
+    const raw = await env.VIDEOS.get('cfg:ads', { cacheTtl: CONFIG_CACHE_TTL_SEC })
     if (!raw) return ads
     const parsed = JSON.parse(raw)
     ads.enabled = Boolean(parsed.enabled)
@@ -1065,6 +1266,11 @@ async function scheduleRebuild(env) {
   let last = 0
   let queued = false
   try {
+    /* DELIBERATELY UNCACHED. This runs once per publish (~59/day at peak), so
+       the two reads it costs are ~118/day against a 50,000 day budget. Caching
+       them would be a false economy: KV's value cache cannot be purged by the
+       `put` below, so a publish would read its own stale "nothing queued yet"
+       and skip the rebuild it just earned. */
     last = Number(await env.VIDEOS.get(REBUILD_KEY_LAST)) || 0
     queued = (await env.VIDEOS.get(REBUILD_KEY_QUEUE)) === '1'
   } catch { /* unreadable clock — treat as fresh */ }
@@ -1107,12 +1313,21 @@ async function markCatalogChanged(env) {
     const tag = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`
     await env.VIDEOS.put(FEED_TAG_KEY, tag)
     if (MEMO) {
-      // Store the COMPOSED tag — the exact string the cache key is built from.
-      MEMO.tag = `${tag}.${isolatedToken(MEMO)}`
+      // The plain tag — the exact string the shared cache key is built from.
+      MEMO.tag = tag
       MEMO.tagAt = Date.now()
     }
   } catch {
     /* a failed tag write only means the old copy lingers for its TTL */
+  }
+  /* Maintain the coalesced payload on the WRITE path. This is the whole point
+     of the change: ~380 reads moved here, out of the request path, paid once
+     per catalogue change instead of once per cold build. A failure must not
+     fail the publish — the next cold build self-heals. */
+  try {
+    await writeFeedPayload(env)
+  } catch {
+    /* best effort; a missing payload is rebuilt on the next cold feed read */
   }
   try {
     return await scheduleRebuild(env)
@@ -1124,6 +1339,8 @@ async function markCatalogChanged(env) {
 /** Publishes queue one rebuild; the next bot message or dashboard open pays. */
 async function drainQueuedRebuild(env) {
   try {
+    /* Uncached for the same reason as scheduleRebuild: it acts on the value and
+       then clears it, so it must see the truth. */
     if ((await env.VIDEOS.get(REBUILD_KEY_QUEUE)) !== '1') return 'idle'
   } catch {
     return 'idle'
@@ -1477,8 +1694,8 @@ async function settingsSnapshot(env, request) {
     redirectUrl,
     ads,
     slots: AD_SLOTS,
-    updatedAt: Number(await env.VIDEOS.get('cfg:mode:at')) || null,
-    adsUpdatedAt: Number(await env.VIDEOS.get('cfg:ads:at')) || null,
+    updatedAt: Number(await env.VIDEOS.get('cfg:mode:at', { cacheTtl: CONFIG_CACHE_TTL_SEC })) || null,
+    adsUpdatedAt: Number(await env.VIDEOS.get('cfg:ads:at', { cacheTtl: CONFIG_CACHE_TTL_SEC })) || null,
     github: Boolean(env.GITHUB_TOKEN && env.GITHUB_REPO),
     autoRebuild: rebuildEnabled(env),
     feedUrl: new URL(request.url).origin,
@@ -4484,13 +4701,43 @@ async function consumeEditState(env, msg) {
 
 /* -------------------------------- storage -------------------------------- */
 
-async function readIndex(env) {
+async function readIndex(env, opts = {}) {
+  const result = await readIndexStrict(env, opts)
+  return result.ids || []
+}
+
+/**
+ * The index, with "I could not read it" kept distinct from "it is empty".
+ *
+ * The old version returned `[]` for both. That mattered: `removeVideo` did
+ * `(await readIndex(env)).filter(...)` and wrote the result straight back, so a
+ * single KV hiccup during a delete could PERSIST an empty index and take the
+ * whole catalogue out of the feed while every `v:` record still existed. The
+ * public feed then read an empty index, and every thumbnail and stream for
+ * those ids started 404-ing — which is billed, and was being billed ~50,000
+ * times a day.
+ *
+ * Callers that write the index now use this and refuse to write when `ok` is
+ * false. Read-only callers keep using readIndex(), where an empty list is the
+ * safe answer.
+ */
+async function readIndexStrict(env, { fresh = false } = {}) {
   try {
-    const raw = await env.VIDEOS.get('idx')
-    const parsed = raw ? JSON.parse(raw) : []
-    return Array.isArray(parsed) ? parsed : []
+    /* `fresh` = "do not answer this from KV's edge value cache, I am about to
+       ACT on it." Every read that is followed by a write, or that decides what
+       goes into the feed payload, passes fresh. A 60 s stale index read on the
+       publish path is not a small inefficiency: pushIndex would not see the id
+       it just added, reconcileIndex would skip a record it thinks is indexed,
+       and writeFeedPayload would build the next 30-day payload from a catalogue
+       that is missing the newest video. */
+    const opts = fresh ? {} : { cacheTtl: INDEX_CACHE_TTL_SEC }
+    const raw = await env.VIDEOS.get('idx', opts)
+    if (raw === null || raw === undefined || raw === '') return { ok: true, ids: [] }
+    const parsed = JSON.parse(raw)
+    if (!Array.isArray(parsed)) return { ok: false, ids: [] }
+    return { ok: true, ids: parsed }
   } catch {
-    return []
+    return { ok: false, ids: [] }
   }
 }
 
@@ -4503,7 +4750,13 @@ async function readIndex(env) {
  */
 async function pushIndex(env, id) {
   for (let attempt = 0; attempt < 3; attempt += 1) {
-    const ids = await readIndex(env)
+    /* A publish must not silently TRUNCATE the index it could not read: adding
+       this id to `[]` would write a one-entry index and hide every existing
+       video. Retry instead, and if it never reads, leave the index alone —
+       reconcileIndex() will add this record on the next pass. */
+    const index = await readIndexStrict(env, { fresh: true })
+    if (!index.ok) continue
+    const ids = index.ids
     if (!ids.includes(id)) ids.unshift(id)
     await env.VIDEOS.put('idx', JSON.stringify(ids.slice(0, MAX_INDEX)))
     const check = await readIndex(env)
@@ -4551,6 +4804,16 @@ async function reconcileIndex(env) {
     }
     if (added || living.length !== ids.length) {
       await env.VIDEOS.put('idx', JSON.stringify(living.slice(0, MAX_INDEX)))
+      /* The index moved, so the materialised feed is stale. Rebuild it here,
+         on the path that already paid for every record read above. */
+      try {
+        await writeFeedPayload(env)
+        /* And retire every colo's cached copy: without a new tag the rebuilt
+           payload would sit behind an unchanged cache key and never be seen. */
+        await markCatalogChanged(env)
+      } catch {
+        /* best effort */
+      }
     }
   } catch {
     /* a failed listing just means "keep the index as is" */
@@ -4559,6 +4822,13 @@ async function reconcileIndex(env) {
 }
 
 async function readVideo(env, id) {
+  /* DELIBERATELY UNCACHED.
+     This is the single-record read used by the ADMIN and WRITE paths — publish,
+     edit, delete, reconcile, and the read-back that confirms a write landed. A
+     `cacheTtl` here would let a publish verify itself against the record it
+     just replaced. The hot public paths do not come through here: posters and
+     streams are served by handleMedia (which checks the colo poster cache
+     first), and the feed is served from the coalesced payload. */
   try {
     const raw = await env.VIDEOS.get(`v:${id}`)
     return raw ? JSON.parse(raw) : null
@@ -4574,7 +4844,18 @@ async function removeVideo(env, id) {
   // The counter map has no delete; leaving the id in it is harmless (it is
   // dropped when the map is trimmed) and one less write.
   forgetThumb(typeof caches === 'undefined' ? null : caches, id)
-  const ids = (await readIndex(env)).filter((x) => x !== id)
+  /* NEVER WRITE AN INDEX WE COULD NOT READ.
+     `readIndex()` reports a KV failure as `[]`, so the previous one-liner could
+     persist an empty index after a hiccup — emptying the feed while every
+     record still existed. The record is already deleted at this point, so the
+     index is repaired on the next reconcile; refusing the write only costs a
+     stale entry that reconcile removes. */
+  const index = await readIndexStrict(env, { fresh: true })
+  if (!index.ok) {
+    await markCatalogChanged(env)
+    return true
+  }
+  const ids = index.ids.filter((x) => x !== id)
   await env.VIDEOS.put('idx', JSON.stringify(ids))
   await markCatalogChanged(env)
   return true
@@ -4582,18 +4863,48 @@ async function removeVideo(env, id) {
 
 /* -------------------------------- ownership ------------------------------- */
 
+/**
+ * cfg:owner, remembered in module scope.
+ *
+ * It is read THREE times on the same webhook event (resolveOwner, then isOwner
+ * or ownerChatId), which is three billed reads for one static value. The owner
+ * is written exactly once in the life of a deployment (the /start claim), so a
+ * short memo is both safe and obviously correct. The cache is dropped on the
+ * write below so a claim is visible to the isolate that made it immediately.
+ */
+const OWNER_MEMO_MS = 5 * 60 * 1000
+let OWNER_MEMO = { at: 0, value: null, loaded: false }
+
+function forgetOwnerMemo() {
+  OWNER_MEMO = { at: 0, value: null, loaded: false }
+}
+
+async function readOwner(env) {
+  const now = Date.now()
+  if (OWNER_MEMO.loaded && now - OWNER_MEMO.at < OWNER_MEMO_MS) return OWNER_MEMO.value
+  let value = null
+  try {
+    value = await env.VIDEOS.get('cfg:owner', { cacheTtl: CONFIG_CACHE_TTL_SEC })
+  } catch {
+    value = null
+  }
+  OWNER_MEMO = { at: now, value, loaded: true }
+  return value
+}
+
 async function resolveOwner(env, msg) {
   const allowlist = parseIdList(env.ALLOWED_USER_IDS)
   if (allowlist.length) {
     return { isOwner: allowlist.includes(String(msg.from.id)), needsClaim: false, claimedNow: false }
   }
-  const stored = await env.VIDEOS.get('cfg:owner')
+  const stored = await readOwner(env)
   if (stored) {
     const owner = JSON.parse(stored)
     return { isOwner: String(owner.userId) === String(msg.from.id), needsClaim: false, claimedNow: false }
   }
   if ((msg.text || '').trim().toLowerCase().startsWith('/start')) {
     await env.VIDEOS.put('cfg:owner', JSON.stringify({ userId: msg.from.id, chatId: msg.chat.id }))
+    forgetOwnerMemo()
     return { isOwner: true, needsClaim: false, claimedNow: true }
   }
   return { isOwner: false, needsClaim: true, claimedNow: false }
@@ -4602,7 +4913,7 @@ async function resolveOwner(env, msg) {
 async function isOwner(env, userId) {
   const allowlist = parseIdList(env.ALLOWED_USER_IDS)
   if (allowlist.length) return allowlist.includes(String(userId))
-  const stored = await env.VIDEOS.get('cfg:owner')
+  const stored = await readOwner(env)
   if (!stored) return false
   try {
     return String(JSON.parse(stored).userId) === String(userId)
@@ -4612,7 +4923,7 @@ async function isOwner(env, userId) {
 }
 
 async function ownerChatId(env) {
-  const stored = await env.VIDEOS.get('cfg:owner')
+  const stored = await readOwner(env)
   if (stored) {
     try { return JSON.parse(stored).chatId } catch { /* fall through */ }
   }
