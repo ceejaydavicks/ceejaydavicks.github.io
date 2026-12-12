@@ -32,11 +32,30 @@ export function slugify(value, max = WATCH_SLUG_MAX) {
   return trimmed || ascii.slice(0, max).replace(/-+$/, "");
 }
 
+/* The id forms a watch address may carry. MUST match watchIdOf() in
+   functions/_lib/seo.js: the browser builds the address the server writes, and
+   a disagreement between the two is a broken link.
+     - 61                  a site video
+     - tg-98882ffa340f     a video published by the Telegram bot */
+const SLUG_ID = /^(?:\d{1,20}|tg-[0-9a-f]{12})$/i;
+
+/** The id exactly as it must appear in an address, or "" if there is none. */
+export function watchIdOf(value) {
+  /* The catalogue renders a numeric id as "a61"; the address is "61". Dropping
+     the prefix here (and nowhere else) keeps the browser and the server
+     producing byte-identical addresses for the same row. */
+  const raw = String(value == null ? "" : value).trim().toLowerCase().replace(/^a(?=\d)/, "");
+  return SLUG_ID.test(raw) ? raw : "";
+}
+
 /** The path of a video's page. `slug` wins when it was written by the server. */
 export function watchPathFor(id, title, slug) {
-  /* Ids are numeric (61) and may arrive with the catalogue's "a" prefix (a61);
-     the server keeps digits only, so this does too. */
-  const key = String(id == null ? "" : id).replace(/[^0-9]/g, "").slice(0, 20);
+  /* THE ID IS NEVER STRIPPED. This used to be `.replace(/[^0-9]/g, "")`, which
+     turned the bot's `tg-98882ffa340f` into `98882340` — a different video's
+     id, so every card for a bot video linked to the wrong page. A numeric id
+     arrives plain (61) or with the catalogue's "a" prefix (a61); watchIdOf
+     drops that prefix and nothing else. */
+  const key = watchIdOf(id);
   if (!key) return "/";
   const text = String(slug || "").trim() || slugify(title);
   return text ? `/watch/${key}-${text}` : `/watch/${key}`;

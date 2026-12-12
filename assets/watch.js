@@ -224,12 +224,18 @@ function recencyScore(video) {
    readable address — but the id is read from the path, with `?v=` as a
    fallback for a page that arrives some other way. */
 const PATH_ID = (() => {
-  const match = /^\/watch\/(\d+)(?:-|\/|$)/.exec(window.location.pathname);
-  return match ? match[1] : "";
+  /* Both id forms: a site video (61) and a bot video (tg-98882ffa340f). The
+     bot form used to be dropped here, so its page could never find itself in
+     the catalogue even when the row existed. */
+  const match = /^\/watch\/(tg-[0-9a-f]{12}|\d{1,20})(?:-|\/|$)/i.exec(window.location.pathname);
+  return match ? match[1].toLowerCase() : "";
 })();
 const requested = PATH_ID || clean(new URLSearchParams(window.location.search).get("v"));
+/* The catalogue's own ids carry an "a" prefix on numeric rows (a61) and are
+   bare for bot rows (tg-98882ffa340f), so compare on the bare form. */
+const bareId = (value) => String(value == null ? "" : value).replace(/^a(?=\d)/, "");
 let current =
-  VIDEOS.find((video) => video.id === `a${requested}`) ||
+  VIDEOS.find((video) => bareId(video.id) === requested) ||
   VIDEOS.find((video) => String(video.id) === requested) ||
   null;
 
