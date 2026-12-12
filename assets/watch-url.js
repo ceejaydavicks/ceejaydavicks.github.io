@@ -17,6 +17,61 @@
 
 export const WATCH_SLUG_MAX = 60;
 
+/* WHEN A ROW HAS NOTHING TO PLAY.
+   ----------------------------------------------------------------------------
+   The list endpoint sends a LEAN row per card: id, title, poster, duration,
+   views, tags. It deliberately does NOT send video_url or embed_url, because a
+   card only needs the poster and sending the playable URL for 400+ videos on
+   every page load would be a needless read. The DETAIL endpoint sends the full
+   row, playable URL included.
+
+   So "this row has no source" means one of two very different things, and
+   confusing them is what broke playback:
+
+     - a LEAN row: the source is MISSING FROM THIS ROW, not from the video.
+       A full detail request must be made before the video can be called
+       unplayable.
+     - a FULL row with no source: the video really cannot play.
+
+   The lean/detail distinction is stated by the server as `has_thumb`
+   (functions/api/videos.js cardOf sets it, the detail row never does), so the
+   browser reads it rather than guessing from which fields happen to be empty.
+   NOTE: video_url === "" in a lean row is a PRESENT empty string, so truthiness
+   cannot tell the two apart — that is exactly the trap this definition closes. */
+export function hasPlayableSource(row) {
+  return Boolean(row) && Boolean(cleanUrl(row.video_url) || cleanUrl(row.embed_url));
+}
+
+function cleanUrl(value) {
+  return typeof value === "string" ? value.trim() : "";
+}
+
+/** A row that carries the video's OWN column set rather than a card's. */
+export function isLeanRow(row) {
+  return Boolean(row) && row.has_thumb != null;
+}
+
+/**
+ * A URL, or "" when there is not one.
+ *
+ * `new URL("", page)` returns the PAGE ITSELF, and its protocol is https:, so
+ * the obvious `new URL(value, location.href)` accepts an EMPTY source and hands
+ * back the watch page. Assigned to a <video src>, that made the player request
+ * its own HTML as a video, fail, and show "This video cannot play here" — for
+ * every video reached through a card whose row had no source yet. The empty
+ * check has to happen BEFORE parsing, not after validating the protocol.
+ */
+export function safeMediaUrl(value, base) {
+  const candidate = cleanUrl(value);
+  if (!candidate) return "";
+  try {
+    const parsed = new URL(candidate, base);
+    return ["http:", "https:"].includes(parsed.protocol) ? parsed.href : "";
+  } catch (error) {
+    return "";
+  }
+}
+
 export function slugify(value, max = WATCH_SLUG_MAX) {
   const ascii = String(value == null ? "" : value)
     .normalize("NFKD")

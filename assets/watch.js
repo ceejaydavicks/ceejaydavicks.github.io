@@ -1,4 +1,4 @@
-import { watchPathFor } from "./watch-url.js";
+import { watchPathFor, safeMediaUrl, hasPlayableSource, isLeanRow } from "./watch-url.js";
 
 /* ============================================================================
    THE WATCH PAGE — /watch/<id>-<slug>
@@ -22,16 +22,10 @@ const esc = (value) =>
 
 const clean = (value) => (typeof value === "string" ? value.trim() : "");
 
-const safeUrl = (value) => {
-  const candidate = clean(value);
-  if (!candidate) return "";
-  try {
-    const parsed = new URL(candidate, window.location.href);
-    return ["http:", "https:"].includes(parsed.protocol) ? parsed.href : "";
-  } catch (error) {
-    return "";
-  }
-};
+/* A URL, or "" when there is not one. The empty check is BEFORE parsing:
+   `new URL("", page)` returns the page itself, which is how an absent source
+   became a request for this page's own HTML. See safeMediaUrl. */
+const safeUrl = (value) => safeMediaUrl(value, window.location.href);
 
 const formatDuration = (seconds) => {
   if (!Number.isFinite(seconds) || seconds <= 0) return "";
@@ -110,7 +104,14 @@ function splitTags(value) {
   return list.map((tag) => clean(tag)).filter(Boolean);
 }
 
-/* A row of /api/videos becomes a video of the site. */
+/* THE ROW AS THE PAGE KNOWS IT.
+   `hasSource` is the load-bearing field: it answers "is the playable URL
+   MISSING FROM THIS ROW, or genuinely absent from this video?" A lean card row
+   and an unplayable video both have an empty video_url, so without this flag
+   they are indistinguishable — and treating the first as the second is what
+   showed "This video cannot play here" on videos that play fine.
+   `url`/`directUrl` are kept strictly in step: `url` is what the player and the
+   error's "open in a new tab" link use. */
 function rowToVideo(row) {
   if (!row || typeof row !== "object") return null;
 
@@ -119,13 +120,8 @@ function rowToVideo(row) {
   const title = clean(row.title);
   if (!title) return null;
 
-  let directUrl = "";
-  try {
-    const parsed = new URL(videoUrl, window.location.href);
-    if (["http:", "https:"].includes(parsed.protocol)) directUrl = parsed.href;
-  } catch (error) {
-    directUrl = "";
-  }
+  const directUrl = safeUrl(videoUrl);
+  const embed = /^https?:\/\//i.test(embedUrl) ? embedUrl : "";
 
   const durationSeconds = window.VideoRules.seconds(row.duration_seconds) || window.VideoRules.seconds(row.duration);
 
@@ -146,9 +142,13 @@ function rowToVideo(row) {
       ? Boolean(Number(row.has_thumb))
       : Boolean(row.thumbnail_url && row.thumbnail_url !== "/assets/embed-placeholder.webp"),
     frameUrl: clean(row.frame_url),
-    url: directUrl,
+    url: directUrl || embed,
     directUrl,
-    embed: /^https?:\/\//i.test(embedUrl) ? embedUrl : null,
+    /* Does this row carry a source at all — and is this row even the full one?
+       See hasPlayableSource/isLeanRow in watch-url.js. */
+    hasSource: hasPlayableSource(row),
+    lean: isLeanRow(row),
+    embed: embed || null,
     embedUrl,
     /* A row saved from a pasted Telegram widget code. Only the post reference
        ("channel/123") is stored — the widget itself is built in the player
@@ -269,24 +269,44 @@ let current =
 /* The list is deliberately lean: only the watch page needs the playable URL
    and the longer description. A detail prefetched from a card on the home
    page lets this render with no network wait at all. */
+/* Fold a full detail row into the video the page already holds.
+   THE ORDER HERE IS THE BUG FIX. `cachedDetail()` is filled by
+   Catalogue.prefetch(), which stores a LEAN card row — so `direct` was "", and
+   assigning it unconditionally REPLACED the playable URL with nothing. The
+   player then had no source and said "cannot play here". A value from the
+   detail row now only ever ADDS: an empty field never overwrites a good one.
+   The row that produced this also proves the video IS playable, so hasSource
+   and lean are updated from it — that is what lets the player tell a
+   still-unloaded source apart from a video that genuinely has none. */
 function mergeDetail(video, row) {
   if (!video || !row) return video;
   const embed = clean(row.embed_url);
-  const direct = clean(row.video_url);
+  const direct = safeUrl(row.video_url);
   const caption = clean(row.caption) || video.caption;
-  return {
+  const embedType = clean(row.embed_type) === "telegram" ? "telegram" : video.embedType;
+  const embedPost = clean(row.embed_post) || video.embedPost;
+  const embedUrl = embed || video.embedUrl;
+  const directUrl = direct || video.directUrl;
+  const merged = {
     ...video,
     creator: clean(row.creator) || video.creator,
     caption,
     description: caption || video.description,
     thumb: safeUrl(row.thumbnail_url) || video.thumb,
-    url: direct || embed || video.url,
-    directUrl: direct || video.directUrl,
-    embedUrl: embed || video.embedUrl,
-    embed: /^https?:\/\//i.test(embed) ? embed : video.embed,
-    embedType: clean(row.embed_type) === "telegram" ? "telegram" : video.embedType,
-    embedPost: clean(row.embed_post) || video.embedPost
+    directUrl,
+    embedUrl,
+    embed: safeUrl(embedUrl) || null,
+    embedType,
+    embedPost,
+    /* `url` is the player's source and the fallback link's target, so it is
+       derived from the two fields above rather than stored separately. */
+    url: directUrl || (embedType === "telegram" && embedPost ? "" : safeUrl(embedUrl)) || ""
   };
+  if (hasPlayableSource(row)) {
+    merged.hasSource = true;
+    merged.lean = false;
+  }
+  return merged;
 }
 
 /* THE DETAIL IS WHAT MAKES A VIDEO PLAY, SO IT MUST NOT DEPEND ON `current`.
@@ -300,12 +320,63 @@ function mergeDetail(video, row) {
    One detail request per watch page, only when the catalogue did not already
    carry the playable row. The full row it returns rebuilds `current` even when
    the catalogue missed, so a bot video needs no source_id on the public API. */
+/* THE SOURCE THE SERVER ALREADY SENT.
+   The page the browser just received was rendered from the video's real row, so
+   it can carry the playable URL in a JSON block. Reading it costs nothing: no
+   request, no read, no cache. It also makes a card tap and a cold load start
+   identical — the whole point of this change — because neither has to go and
+   ask for something the document already contains. */
+function serverPlayerSource() {
+  try {
+    const node = document.getElementById("watch-source");
+    if (!node) return null;
+    const data = JSON.parse(node.textContent || "{}");
+    return data && typeof data === "object" ? data : null;
+  } catch (error) {
+    return null;
+  }
+}
+
+const served = serverPlayerSource();
+if (served) {
+  const patch = {
+    video_url: clean(served.video_url),
+    embed_url: clean(served.embed_url),
+    embed_type: clean(served.embed_type),
+    embed_post: clean(served.embed_post)
+  };
+  if (hasPlayableSource(patch)) {
+    /* Build the video from the served row where the page has none yet, then
+       fold the source in. `current` may be null when the catalogue could not
+       resolve the address at all — the server's own row still makes the page
+       playable, which is exactly the fallback the server-side lookup owes. */
+    if (!current) {
+      current = rowToVideo({ id: numericIdFor(requested) || undefined, title: ($("#watch-title")?.textContent || "Video").trim(), ...patch });
+    } else {
+      current = mergeDetail(current, patch);
+    }
+  }
+}
+
 if (window.Catalogue) {
   const detailId = numericIdFor(requested);
   if (current) {
+    /* A PREFETCHED ROW IS NOT A DETAIL.
+       `cachedDetail` is filled by prefetch() with a lean card row, and it used
+       to be the ONLY thing this block consulted — so a video whose card had
+       been prefetched (pointerdown, focus, or the two above-the-fold cards on
+       the home/Movies/Library grids) was merged with a row that has no
+       video_url and never asked the server for the real one. That is precisely
+       the reported split: cards that had warmed their detail FAILED, and
+       "More like this" cards — which the watch page never prefetches — worked.
+       So a lean cached row is used for its text, and the real detail is still
+       fetched unless the cached row was a full one. */
     const cached = window.Catalogue.cachedDetail(detailId || requested);
     if (cached) current = mergeDetail(current, cached);
-    else if (detailId) {
+    /* THE INVARIANT: never render a player for a row that has no source while
+       a source might still exist. `!current.hasSource` is the condition — not
+       "the player is empty" — because a lean row can look complete. */
+    if (detailId && !(current && current.hasSource)) {
       const detail = await window.Catalogue.detail(detailId);
       if (detail) current = mergeDetail(current, detail);
     }
@@ -314,15 +385,26 @@ if (window.Catalogue) {
     if (detail) current = rowToVideo(detail);
   }
   if (detailId) window.Catalogue.prefetch(detailId);
-} else if (!current && !loadError && requested) {
-  /* No Catalogue module: ask the API directly rather than render nothing. */
+} else if (requested && (!current || !current.hasSource)) {
+  /* NO CATALOGUE MODULE, OR THE LIST DID NOT GIVE US A SOURCE.
+     Ask the detail endpoint directly. This used to be skipped whenever the
+     catalogue itself had failed (`!loadError`), which is backwards: a failed
+     list is exactly when the one row that matters is worth a single direct
+     request. "Do not show the error without trying the fallback first" — this
+     is that fallback. Still exactly ONE request, and only when the page has no
+     playable source yet. */
   const direct = /^\d+$/.test(requested)
     ? requested
-    : (/\/watch\/(\d{1,20})(?:-|$)/.exec(document.querySelector('link[rel="canonical"]')?.getAttribute("href") || "") || [])[1];
+    : numericIdFor(requested) ||
+      (/\/watch\/(\d{1,20})(?:-|$)/.exec(document.querySelector('link[rel="canonical"]')?.getAttribute("href") || "") || [])[1];
   if (direct) {
-    const result = await Promise.allSettled([fetchJson(`/api/videos/${encodeURIComponent(direct)}?shape=nodates2`)]);
-    if (result[0].status === "fulfilled" && result[0].value && result[0].value.video) {
-      current = rowToVideo(result[0].value.video);
+    try {
+      const payload = await fetchJson(`/api/videos/${encodeURIComponent(direct)}?shape=nodates2`);
+      if (payload && payload.video) {
+        current = current ? mergeDetail(current, payload.video) : rowToVideo(payload.video);
+      }
+    } catch (error) {
+      /* Leave `current` as it is: the player reports its own reason. */
     }
   }
 }
@@ -386,20 +468,67 @@ function playerBackdrop(video) {
   return blur;
 }
 
-function makeFallback(video) {
+/* The sources to try for a video, best first, without duplicates.
+   The SAME video can be stored under more than one address — a bot video's
+   stream, a direct file, an embed — and a single dead host must not be the end
+   of the page. This is a bounded list, not a retry loop: it is walked once,
+   only after the browser reports a load error. */
+function sourceCandidates(video) {
+  if (!video) return [];
+  const list = [];
+  const push = (value) => {
+    const url = safeUrl(value);
+    if (url && !list.includes(url)) list.push(url);
+  };
+  push(video.directUrl);
+  push(video.url);
+  push(video.embedUrl);
+  return list;
+}
+
+/* The dead end is now recoverable.
+   A visitor whose first source failed gets a "Try again" that advances to the
+   next known source (or re-sets the same one), plus a link that opens the video
+   on its own, outside the page. Neither is a refresh of the whole page and
+   neither issues a request until it is pressed. */
+function makeFallback(video, { onRetry, canRetry, target } = {}) {
   const fallback = document.createElement("div");
   fallback.className = "player-empty";
-  fallback.innerHTML = `<strong>This video cannot play here.</strong>`;
+  const message = document.createElement("strong");
+  message.textContent = canRetry
+    ? "This source did not load."
+    : "This video cannot play here.";
+  fallback.append(message);
 
-  if (video && video.url) {
-    const link = document.createElement("a");
-    link.href = video.url;
-    link.target = "_blank";
-    link.rel = "noopener noreferrer";
-    link.textContent = "Open the original video";
-    fallback.append(link);
+  const actions = document.createElement("div");
+  actions.className = "player-empty__actions";
+
+  if (onRetry && canRetry) {
+    const retry = document.createElement("button");
+    retry.type = "button";
+    retry.className = "btn btn-accent";
+    retry.textContent = "Try again";
+    retry.addEventListener("click", onRetry, { once: true });
+    actions.append(retry);
   }
 
+  /* Open the video itself — never the watch page, which would just reload this
+     page. A Telegram post is opened at its own post address. */
+  const href =
+    safeUrl(target) ||
+    (video && video.embedType === "telegram" && video.embedPost
+      ? safeUrl(`https://t.me/${video.embedPost}`)
+      : "");
+  if (href) {
+    const link = document.createElement("a");
+    link.href = href;
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    link.textContent = "Open in a new tab";
+    actions.append(link);
+  }
+
+  if (actions.childNodes.length) fallback.append(actions);
   return fallback;
 }
 
@@ -552,7 +681,17 @@ function renderPlayer(video) {
     return;
   }
 
-  if (!video.directUrl) {
+  /* EVERY KNOWN SOURCE, NOT JUST THE FIRST.
+     One dead host used to end the page. The same video now has its candidates
+     walked in order — direct file, stream, embed — and only when none of them
+     loads does the visitor see the error. The walk is bounded by the length of
+     that list (three at most), happens only on a real error event, and never
+     runs on its own: nothing is retried unless it fails. */
+  const sources = sourceCandidates(video);
+  if (!sources.length) {
+    /* Genuinely nothing to play. Report the reason honestly rather than
+       blaming the browser, and only after the detail fetch in the block above
+       had its chance to supply a source. */
     frame.append(...(backdrop ? [backdrop] : []), makeFallback(video));
     return;
   }
@@ -582,17 +721,56 @@ function renderPlayer(video) {
 
   playButton.addEventListener("click", start);
   media.addEventListener("play", () => frame.classList.add("is-playing"));
+
+  let index = 0;
+
+  /* Mount a source. `autoplayOnLoad` is false for a source the visitor asked
+     for by pressing "Try again" — the press is the gesture, not a reason to
+     start over loudly. */
+  const mount = (autoplayOnLoad) => {
+    media.autoplay = autoplayOnLoad;
+    media.src = sources[index];
+    if (autoplayOnLoad) {
+      const started = media.play();
+      if (started && typeof started.catch === "function") {
+        started.then(() => frame.classList.add("is-playing")).catch(() => frame.classList.remove("is-playing"));
+      }
+    }
+  };
+
+  /* A source failed: move to the next one, silently, before showing anything.
+     When the list is exhausted the error is shown — with a Try again that
+     re-walks from the current source, and a link that opens it directly. */
+  const offerFallback = () => {
+    const canRetry = sources.length > 0;
+    frame.replaceChildren(
+      ...(backdrop ? [backdrop] : []),
+      makeFallback(video, {
+        canRetry,
+        target: sources[index],
+        onRetry: () => {
+          frame.replaceChildren(...(backdrop ? [backdrop] : []), media, playButton);
+          mount(false);
+          start();
+        }
+      })
+    );
+  };
+
   media.addEventListener("error", () => {
-    if (frame.contains(media)) frame.replaceChildren(...(backdrop ? [backdrop] : []), makeFallback(video));
+    if (!frame.contains(media)) return;
+    index += 1;
+    if (index < sources.length) {
+      mount(true);
+      return;
+    }
+    /* Every candidate is dead. Stay on the last one for "open in a new tab". */
+    index = sources.length - 1;
+    offerFallback();
   });
 
   frame.append(...(backdrop ? [backdrop] : []), media, playButton);
-  media.src = video.directUrl;
-
-  const started = media.play();
-  if (started && typeof started.catch === "function") {
-    started.then(() => frame.classList.add("is-playing")).catch(() => frame.classList.remove("is-playing"));
-  }
+  mount(true);
 }
 
 /* ---- the details under the player --------------------------------------- */
@@ -1117,7 +1295,11 @@ function ensureWatchVisible() {
 ensureWatchVisible();
 applyHead(current);
 
-if (!loadError && current) {
+/* A video with a playable source is rendered even when the LIST failed: the
+   detail request above may have supplied the row, and refusing to render it
+   because the catalogue is unavailable is how a working video became "cannot
+   play here". Only a page that genuinely has nothing gets the not-found state. */
+if (current && (current.hasSource || !loadError)) {
   rememberSeen(current.id);
   renderPlayer(current);
   renderInfo(current);

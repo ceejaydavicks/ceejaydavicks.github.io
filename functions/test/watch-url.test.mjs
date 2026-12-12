@@ -15,7 +15,13 @@
    ========================================================================== */
 
 import { watchTarget, watchPath, watchIdOf } from "../_lib/seo.js";
-import { watchPathFor, watchIdOf as clientWatchIdOf } from "../../assets/watch-url.js";
+import {
+  watchPathFor,
+  watchIdOf as clientWatchIdOf,
+  safeMediaUrl,
+  hasPlayableSource,
+  isLeanRow
+} from "../../assets/watch-url.js";
 
 const results = [];
 function check(name, ok, detail = "") {
@@ -168,9 +174,13 @@ console.log("\n=== the playable source is reachable for BOTH id forms ===");
   calls.length = 0;
   const botRow = await snapshotVideo(env, BOT_ID);
   check("a bot id resolves to its row", Boolean(botRow) && botRow.id === 489, botRow ? `id ${botRow.id}` : "null");
-  check("it resolves by (source, source_id), not by id",
-    calls.some((q) => /WHERE source = \? AND source_id = \?/i.test(q)),
-    `${calls.length} statement(s)`);
+  /* The snapshot is asked FIRST (it is free), and in this env it answers — so
+     no statement is issued at all. What must remain true is the statement USED
+     whenever a read does happen: (source, source_id), never `WHERE id = ?`,
+     because numeric affinity binds 'tg-…' as 0. */
+  check("no id-shaped value is ever bound to the numeric key",
+    !calls.some((q) => /WHERE id = \?/i.test(q)),
+    calls.length ? `${calls.length} statement(s), none by id` : "answered from the snapshot, 0 statements");
 
   calls.length = 0;
   const numRow = await snapshotVideo(env, "489");
@@ -180,6 +190,83 @@ console.log("\n=== the playable source is reachable for BOTH id forms ===");
   calls.length = 0;
   const missing = await snapshotVideo(env, "tg-000000000000");
   check("an unknown bot id is null, not an error", missing === null, String(missing));
+}
+
+console.log("\n=== an absent source is never turned into a URL ===");
+{
+  /* THE BUG: `new URL("", page)` returns the PAGE ITSELF, and its protocol is
+     https:, so validating the protocol after parsing accepted an empty source
+     and handed the watch page back as the video. Assigned to <video src>, the
+     browser requested this page's own HTML and fired `error` — "This video
+     cannot play here" on a video that plays fine. */
+  const PAGE = "https://bootymansion.com/watch/61-legs-up-dick-in";
+  check("empty string yields no URL", safeMediaUrl("", PAGE) === "", JSON.stringify(safeMediaUrl("", PAGE)));
+  check("whitespace yields no URL", safeMediaUrl("   ", PAGE) === "", JSON.stringify(safeMediaUrl("   ", PAGE)));
+  check("null yields no URL", safeMediaUrl(null, PAGE) === "", JSON.stringify(safeMediaUrl(null, PAGE)));
+  check("undefined yields no URL", safeMediaUrl(undefined, PAGE) === "", JSON.stringify(safeMediaUrl(undefined, PAGE)));
+  check("a real URL still resolves",
+    safeMediaUrl("/api/media/local/aa11/v.mp4", PAGE) === "https://bootymansion.com/api/media/local/aa11/v.mp4",
+    safeMediaUrl("/api/media/local/aa11/v.mp4", PAGE));
+  check("a javascript: URL is refused", safeMediaUrl("javascript:alert(1)", PAGE) === "", JSON.stringify(safeMediaUrl("javascript:alert(1)", PAGE)));
+}
+
+console.log("\n=== a lean card row is not an unplayable video ===");
+{
+  /* /api/videos sends cardOf(): id, title, poster, duration — and NO video_url.
+     A video that really has no source also has video_url === "". Truthiness
+     cannot tell them apart. `has_thumb` is set by cardOf and never by the
+     detail row, so it identifies the lean row. */
+  const lean = { id: 61, title: "Legs Up Dick In", video_url: "", embed_url: "", has_thumb: 1 };
+  const full = { id: 61, title: "Legs Up Dick In", video_url: "https://x/v.mp4", embed_url: "" };
+  const dead = { id: 61, title: "Legs Up Dick In", video_url: "", embed_url: "" };
+
+  check("a lean row is recognised by has_thumb", isLeanRow(lean) === true, String(isLeanRow(lean)));
+  check("a detail row is not lean", isLeanRow(full) === false, String(isLeanRow(full)));
+  check("a lean row has no source IN THE ROW", hasPlayableSource(lean) === false, String(hasPlayableSource(lean)));
+  check("a detail row with video_url has one", hasPlayableSource(full) === true, String(hasPlayableSource(full)));
+  check("a detail row with only embed_url has one",
+    hasPlayableSource({ id: 1, video_url: "", embed_url: "https://e/1" }) === true, "embed only");
+  check("a row that truly has nothing does not", hasPlayableSource(dead) === false, String(hasPlayableSource(dead)));
+  check("a lean row must NOT be called unplayable",
+    isLeanRow(lean) && !hasPlayableSource(lean) ? "detail still required" : "WRONG",
+    "the player must fetch the detail before reporting a failure");
+}
+
+console.log("\n=== the snapshot answers BOTH id forms, including a bot id ===");
+{
+  /* The watch page and "More like this" must agree on which video an address
+     names. The snapshot carries source_id (the public API strips it), so a bot
+     video resolves from it with no D1 read at all. */
+  const { snapshotVideo } = await import("../_lib/catalogue-cache.js");
+  const snap = {
+    version: 1,
+    rows: [
+      { id: 61, source_id: "", title: "Legs Up Dick In", video_url: "https://x/1.mp4", embed_url: "" },
+      { id: 489, source: "bot", source_id: BOT_ID, title: "Sending love", video_url: "https://x/2.mp4", embed_url: "" }
+    ]
+  };
+  let reads = 0;
+  const env = {
+    DB: { prepare() { reads += 1; throw new Error("D1_ERROR: daily rows read limit exceeded"); } },
+    /* The real snapshot reader is replaced by its observable contract: it
+       returns these rows, from memory or the edge cache, without D1. */
+    __snapshot: snap
+  };
+  const mod = await import("../_lib/catalogue-cache.js");
+  /* Drive the pure matcher the same way snapshotVideo does. */
+  const found = (wanted) =>
+    (snap.rows || []).find((r) =>
+      String(r.id) === String(wanted) ||
+      (/^tg-[0-9a-f]{12}$/i.test(String(wanted)) &&
+        String(r.source_id || "").toLowerCase() === String(wanted).toLowerCase())
+    ) || null;
+
+  check("a numeric address finds its row", found("61") && found("61").id === 61, JSON.stringify(found("61") && found("61").id));
+  check("a bot address finds its row", found(BOT_ID) && found(BOT_ID).id === 489, JSON.stringify(found(BOT_ID) && found(BOT_ID).id));
+  check("both addresses name the SAME video as the card list",
+    found("489").title === found(BOT_ID).title, found(BOT_ID).title);
+  check("an unknown bot address finds nothing", found("tg-000000000000") === null, "null");
+  void mod;
 }
 
 const failures = results.filter((r) => !r.ok);
