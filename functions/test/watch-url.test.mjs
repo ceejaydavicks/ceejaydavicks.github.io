@@ -126,6 +126,62 @@ console.log("\n=== every card in a related list links to its OWN video ===");
     }));
 }
 
+console.log("\n=== the playable source is reachable for BOTH id forms ===");
+{
+  /* The bug this guards: snapshotVideo() looked every id up as `WHERE id = ?`.
+     `videos.id` is INTEGER PRIMARY KEY AUTOINCREMENT, and SQLite's numeric
+     affinity turns the TEXT 'tg-98882ffa340f' into 0, so a bot video's page
+     found no row - and the client, seeing no row, rendered a player with no
+     source. The browser then never asked for the stream at all.
+     A bot id must be resolved by (source, source_id), which is what the mirror
+     writes and what videos_source_idx covers. */
+  const ROW = { id: 489, source: "bot", source_id: BOT_ID, title: "Sending love" };
+  const calls = [];
+  const env = {
+    DB: {
+      prepare(sql) {
+        const self = {
+          _a: [],
+          bind(...a) { self._a = a; return self; },
+          async first() {
+            const q = sql.replace(/\s+/g, " ");
+            calls.push(q);
+            if (/WHERE source = \? AND source_id = \?/i.test(q)) {
+              return ROW.source === self._a[0] && ROW.source_id === self._a[1] ? ROW : null;
+            }
+            if (/WHERE id = \?/i.test(q)) {
+              return String(ROW.id) === String(self._a[0]) ? ROW : null;
+            }
+            return null;
+          },
+          async all() { return { results: [ROW] }; },
+          async run() { return { success: true, meta: {} }; }
+        };
+        return self;
+      },
+      async batch(list) { const out = []; for (const s of list) out.push(await s.all()); return out; },
+      async exec() { return { count: 0 }; }
+    }
+  };
+  const { snapshotVideo } = await import("../_lib/catalogue-cache.js");
+
+  calls.length = 0;
+  const botRow = await snapshotVideo(env, BOT_ID);
+  check("a bot id resolves to its row", Boolean(botRow) && botRow.id === 489, botRow ? `id ${botRow.id}` : "null");
+  check("it resolves by (source, source_id), not by id",
+    calls.some((q) => /WHERE source = \? AND source_id = \?/i.test(q)),
+    `${calls.length} statement(s)`);
+
+  calls.length = 0;
+  const numRow = await snapshotVideo(env, "489");
+  check("a numeric id still resolves by primary key", Boolean(numRow) && numRow.id === 489,
+    numRow ? `id ${numRow.id}` : "null");
+
+  calls.length = 0;
+  const missing = await snapshotVideo(env, "tg-000000000000");
+  check("an unknown bot id is null, not an error", missing === null, String(missing));
+}
+
 const failures = results.filter((r) => !r.ok);
 console.log(`\n${results.length - failures.length}/${results.length} checks passed`);
 if (failures.length) {

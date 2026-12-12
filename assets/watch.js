@@ -231,6 +231,33 @@ const PATH_ID = (() => {
   return match ? match[1].toLowerCase() : "";
 })();
 const requested = PATH_ID || clean(new URLSearchParams(window.location.search).get("v"));
+
+/* THE DATABASE ID BEHIND THE ADDRESS.
+   A bot video's address carries the bot's own id (tg-<hex>), but that video's
+   row in the catalogue — and its entry in /api/videos/<id> — is keyed by the
+   numeric D1 id (489). The public API never exposes source_id (deliberately:
+   it is read by every visitor), so the address alone cannot tell us 489.
+
+   The catalogue can, when it carries the row: that is the ONE association in
+   this browser, and it costs nothing. The server-rendered page can too, via the
+   share link it already writes with the numeric id. Either way the answer is
+   free; without it the player has no stream to load.
+
+   `resolveDetailId` is used for the DETAIL request, which must be keyed
+   numerically. Everything else (canonical address, links) keeps `requested`. */
+function numericIdFor(botId) {
+  if (!botId) return "";
+  /* A site video: the address already IS the database id. */
+  if (/^\d+$/.test(botId)) return botId;
+  /* A bot video: the server wrote the numeric id onto the player element it
+     rendered. The canonical link cannot be used for this — it carries the same
+     tg-<hex> address we started from. */
+  try {
+    const value = $("#watch-player")?.dataset?.videoId || "";
+    if (/^\d{1,20}$/.test(value)) return value;
+  } catch (error) { /* not fatal */ }
+  return "";
+}
 /* The catalogue's own ids carry an "a" prefix on numeric rows (a61) and are
    bare for bot rows (tg-98882ffa340f), so compare on the bare form. */
 const bareId = (value) => String(value == null ? "" : value).replace(/^a(?=\d)/, "");
@@ -262,14 +289,42 @@ function mergeDetail(video, row) {
   };
 }
 
-if (current && window.Catalogue) {
-  const cached = window.Catalogue.cachedDetail(requested);
-  if (cached) current = mergeDetail(current, cached);
-  else {
-    const detail = await window.Catalogue.detail(requested);
-    if (detail) current = mergeDetail(current, detail);
+/* THE DETAIL IS WHAT MAKES A VIDEO PLAY, SO IT MUST NOT DEPEND ON `current`.
+   This used to run only when `current` was already truthy — i.e. when the
+   CACHED CATALOGUE happened to resolve the address. For a bot video the
+   catalogue holds only the numeric id, so `current` stayed null, this block
+   was skipped, and the player rendered its "cannot play here" fallback with no
+   source. The browser never requested the stream; that is why Observability
+   showed zero requests to /api/videos/tg-…/*.
+
+   One detail request per watch page, only when the catalogue did not already
+   carry the playable row. The full row it returns rebuilds `current` even when
+   the catalogue missed, so a bot video needs no source_id on the public API. */
+if (window.Catalogue) {
+  const detailId = numericIdFor(requested);
+  if (current) {
+    const cached = window.Catalogue.cachedDetail(detailId || requested);
+    if (cached) current = mergeDetail(current, cached);
+    else if (detailId) {
+      const detail = await window.Catalogue.detail(detailId);
+      if (detail) current = mergeDetail(current, detail);
+    }
+  } else if (detailId) {
+    const detail = await window.Catalogue.detail(detailId);
+    if (detail) current = rowToVideo(detail);
   }
-  window.Catalogue.prefetch(requested);
+  if (detailId) window.Catalogue.prefetch(detailId);
+} else if (!current && !loadError && requested) {
+  /* No Catalogue module: ask the API directly rather than render nothing. */
+  const direct = /^\d+$/.test(requested)
+    ? requested
+    : (/\/watch\/(\d{1,20})(?:-|$)/.exec(document.querySelector('link[rel="canonical"]')?.getAttribute("href") || "") || [])[1];
+  if (direct) {
+    const result = await Promise.allSettled([fetchJson(`/api/videos/${encodeURIComponent(direct)}?shape=nodates2`)]);
+    if (result[0].status === "fulfilled" && result[0].value && result[0].value.video) {
+      current = rowToVideo(result[0].value.video);
+    }
+  }
 }
 
 /* ---- page title and meta tags ------------------------------------------ */

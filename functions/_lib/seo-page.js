@@ -99,6 +99,21 @@ function setText(html, selector, text) {
 /* Replace the contents of an empty element, whatever order its attributes are
    in (id before class or after). A non-empty element is left alone: the client
    already put something there. */
+/* The database id of the video this page is about, on the element the page's
+   own script looks for. A bot video's ADDRESS carries the bot's id
+   (tg-<hex>), while its row in /api/videos/<id> is keyed numerically (489) -
+   and the public API deliberately does not expose source_id. Writing the
+   number here is how the script knows which detail to ask for, with no extra
+   request and no API change. */
+function markPlayerId(html, id) {
+  const numeric = String(id == null ? "" : id).replace(/[^0-9]/g, "");
+  if (!numeric) return html;
+  return String(html).replace(
+    /(<div[^>]*id="watch-player"[^>]*)(>)/,
+    `$1 data-video-id="${numeric}"$2`
+  );
+}
+
 function fillById(html, id, markup) {
   if (!markup) return html;
   const safe = String(id || "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -515,6 +530,8 @@ export async function renderWatchHtml(env, url, html, target, row) {
     caption: row ? row.caption : "",
     metaLine: metaBits.join('<span class="watch__dot" aria-hidden="true">·</span>')
   });
+  /* The numeric id, for the script that loads the playable source. */
+  if (row) out = markPlayerId(out, row.id);
 
   /* "More like this": newest-first, without the video itself. Served from the
      shared snapshot — 60 rows from D1 on every watch page was a large part of

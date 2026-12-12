@@ -697,6 +697,29 @@ export async function snapshotVideo(env, id) {
   const wanted = String(id);
   const row = snapshot && (snapshot.rows || []).find((item) => String(item.id) === wanted);
   if (row) return row;
+
+  /* A BOT IDENTIFIER IS NOT A DATABASE ID.
+     ---------------------------------------------------------------------
+     `videos.id` is INTEGER PRIMARY KEY AUTOINCREMENT, and SQLite applies
+     NUMERIC affinity to it, so binding the TEXT 'tg-98882ffa340f' converts it
+     to 0 and `WHERE id = ?` matches nothing (verified against a real SQLite
+     engine: 'tg-…' -> 0, so a bot video's page could never find its row).
+
+     The row a bot video actually lives in is keyed by
+     (source='bot', source_id='tg-98882ffa340f'), which is exactly what the
+     mirror writes and what videos_source_idx covers. This is still ONE indexed
+     read - the same cost as the primary-key read it replaces - and no id-shaped
+     value is ever handed to a numeric column. */
+  if (/^tg-[0-9a-f]{12}$/i.test(wanted)) {
+    try {
+      return await findVideoBySource(env, "bot", wanted.toLowerCase());
+    } catch (error) {
+      return null;
+    }
+  }
+
+  /* One primary-key read, and the ONLY branch that needs the content version -
+     which is why it comes last. */
   try {
     return await getVideo(env, id);
   } catch (error) {
