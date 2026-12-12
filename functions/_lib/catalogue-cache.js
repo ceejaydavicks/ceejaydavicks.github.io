@@ -687,44 +687,70 @@ export function forgetSnapshot() {
  * (older than the ceiling, or just uploaded within the TTL) it falls back to
  * one primary-key read, which is the cheapest query in the database.
  */
+const BOT_ID_RE = /^tg-[0-9a-f]{12}$/i;
+
+/* Does this snapshot row answer this address? Both id forms, because the page
+   and every card can be addressed by either.
+   The snapshot carries `source_id` (the public API strips it, the server does
+   not), so a bot video is found here at NO D1 cost at all. */
+function rowMatchesAddress(row, wanted) {
+  if (!row) return false;
+  if (String(row.id) === wanted) return true;
+  return BOT_ID_RE.test(wanted) && String(row.source_id || "").toLowerCase() === wanted.toLowerCase();
+}
+
+function findInSnapshot(snapshot, wanted) {
+  return snapshot ? ((snapshot.rows || []).find((item) => rowMatchesAddress(item, wanted)) || null) : null;
+}
+
+/* THE ONE PLACE A WATCH ADDRESS BECOMES A VIDEO.
+   ---------------------------------------------------------------------------
+   Every shape of address resolves here, and the same snapshot that renders
+   "More like this" answers it. Order, cheapest first:
+
+     1. the shared catalogue snapshot   — no D1 read; memory, then edge cache
+     2. one indexed read               — bot: (source, source_id); site: id
+     3. the snapshot again, stale      — only if 2 returned nothing
+
+   Step 3 is the fix for a watch page that said "This video is not available"
+   because a read did not happen. D1 can refuse a read outright — the daily
+   rows-read limit, an overload, a transient error — and `getVideo` turns that
+   into null exactly as it turns a deleted video into null. The caller cannot
+   tell the two apart, so it printed the deletion message. Now the catalogue
+   gets the last word: `allowStale` keeps serving its last good copy, so a
+   video that exists is still found and still plays while D1 is unavailable.
+   Cost when everything is well: nothing at all — step 3 is only reached after
+   a miss, and it reads no rows. */
 export async function snapshotVideo(env, id) {
-  let snapshot = null;
-  try {
-    snapshot = await readCatalogueSnapshot(env, { withSettings: false });
-  } catch (error) {
-    snapshot = null;
-  }
   const wanted = String(id);
-  const row = snapshot && (snapshot.rows || []).find((item) => String(item.id) === wanted);
-  if (row) return row;
+  if (!wanted) return null;
+
+  const first = await readCatalogueSnapshot(env, { withSettings: false }).catch(() => null);
+  const fromSnapshot = findInSnapshot(first, wanted);
+  if (fromSnapshot) return fromSnapshot;
 
   /* A BOT IDENTIFIER IS NOT A DATABASE ID.
-     ---------------------------------------------------------------------
      `videos.id` is INTEGER PRIMARY KEY AUTOINCREMENT, and SQLite applies
      NUMERIC affinity to it, so binding the TEXT 'tg-98882ffa340f' converts it
      to 0 and `WHERE id = ?` matches nothing (verified against a real SQLite
      engine: 'tg-…' -> 0, so a bot video's page could never find its row).
-
      The row a bot video actually lives in is keyed by
-     (source='bot', source_id='tg-98882ffa340f'), which is exactly what the
-     mirror writes and what videos_source_idx covers. This is still ONE indexed
-     read - the same cost as the primary-key read it replaces - and no id-shaped
-     value is ever handed to a numeric column. */
-  if (/^tg-[0-9a-f]{12}$/i.test(wanted)) {
-    try {
-      return await findVideoBySource(env, "bot", wanted.toLowerCase());
-    } catch (error) {
-      return null;
-    }
-  }
-
-  /* One primary-key read, and the ONLY branch that needs the content version -
-     which is why it comes last. */
+     (source='bot', source_id='tg-98882ffa340f'), which is what the mirror
+     writes and what videos_source_idx covers. */
+  let row = null;
   try {
-    return await getVideo(env, id);
+    row = BOT_ID_RE.test(wanted)
+      ? await findVideoBySource(env, "bot", wanted.toLowerCase())
+      : await getVideo(env, id);
   } catch (error) {
-    return null;
+    row = null;
   }
+  if (row) return row;
+
+  /* The read missed or did not happen. Ask the catalogue once more, explicitly
+     allowing its stale copy, before declaring the video absent. */
+  const again = await readCatalogueSnapshot(env, { withSettings: false, allowStale: true }).catch(() => null);
+  return findInSnapshot(again, wanted);
 }
 
 /* Keep listSitemapRows imported for callers that still ask for the raw read

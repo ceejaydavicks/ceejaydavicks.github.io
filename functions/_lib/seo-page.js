@@ -114,6 +114,46 @@ function markPlayerId(html, id) {
   );
 }
 
+/* THE PLAYER'S SOURCE, WRITTEN INTO THE PAGE THE SERVER IS ALREADY SENDING.
+   ---------------------------------------------------------------------------
+   This server has the video's row in hand when it renders the watch page — it
+   read it to write the title, the caption and the canonical tag. The page's
+   script, on the other hand, only ever sees the LEAN rows the list endpoint
+   sends, which carry no playable URL, so it had to make a second request for
+   the detail just to learn what to play.
+
+   That second request is what the two paths disagreed about, and it is also a
+   read per page view. Handing the source over here instead means:
+
+     - a card tap and a cold load start from exactly the same data, because
+       both are the same server response;
+     - the player can play immediately, before any script fetches anything;
+     - the detail request happens only when this element is missing (a page
+       served from another path) or when the first source fails.
+
+   Only the source URL and the embed fields are exposed — the same values the
+   public detail endpoint already returns — so nothing new is published. The
+   values are written as JSON in a <script type="application/json"> block, which
+   cannot execute, and every "<" is escaped so a caption can never close it. */
+function playerSourceJson(row) {
+  if (!row) return "";
+  const payload = {
+    video_url: String(row.video_url || ""),
+    embed_url: String(row.embed_url || ""),
+    embed_type: String(row.embed_type || ""),
+    embed_post: String(row.embed_post || "")
+  };
+  if (!payload.video_url && !payload.embed_url) return "";
+  const json = JSON.stringify(payload).replace(/</g, "\\u003c");
+  return `<script type="application/json" id="watch-source">${json}</script>`;
+}
+
+function fillPlayerSource(html, row) {
+  const json = playerSourceJson(row);
+  if (!json) return html;
+  return String(html).replace(/(<\/body>)/i, `${json}$1`);
+}
+
 function fillById(html, id, markup) {
   if (!markup) return html;
   const safe = String(id || "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -532,6 +572,8 @@ export async function renderWatchHtml(env, url, html, target, row) {
   });
   /* The numeric id, for the script that loads the playable source. */
   if (row) out = markPlayerId(out, row.id);
+  /* The playable URL, so the player needs no request to learn it. */
+  if (row) out = fillPlayerSource(out, row);
 
   /* "More like this": newest-first, without the video itself. Served from the
      shared snapshot — 60 rows from D1 on every watch page was a large part of
