@@ -148,8 +148,9 @@ export function pagePaths(rows) {
 export function videoPath(row) {
   if (!row || row.id == null) return "";
   const path = watchPath(row.id, row.title);
-  /* watchPath falls back to "/" when an id carries no digits; the home page is
-     not a video, so such a row has no address of its own. */
+  /* watchPath falls back to "/" when a row carries no usable id (neither a
+     number nor a bot `tg-<hex>`); the home page is not a video, so such a row
+     has no address of its own. */
   return path && path.startsWith("/watch/") ? path : "";
 }
 

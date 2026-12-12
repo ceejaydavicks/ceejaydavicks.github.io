@@ -224,12 +224,18 @@ function recencyScore(video) {
    readable address — but the id is read from the path, with `?v=` as a
    fallback for a page that arrives some other way. */
 const PATH_ID = (() => {
-  const match = /^\/watch\/(\d+)(?:-|\/|$)/.exec(window.location.pathname);
-  return match ? match[1] : "";
+  /* Both id forms: a site video (61) and a bot video (tg-98882ffa340f). The
+     bot form used to be dropped here, so its page could never find itself in
+     the catalogue even when the row existed. */
+  const match = /^\/watch\/(tg-[0-9a-f]{12}|\d{1,20})(?:-|\/|$)/i.exec(window.location.pathname);
+  return match ? match[1].toLowerCase() : "";
 })();
 const requested = PATH_ID || clean(new URLSearchParams(window.location.search).get("v"));
+/* The catalogue's own ids carry an "a" prefix on numeric rows (a61) and are
+   bare for bot rows (tg-98882ffa340f), so compare on the bare form. */
+const bareId = (value) => String(value == null ? "" : value).replace(/^a(?=\d)/, "");
 let current =
-  VIDEOS.find((video) => video.id === `a${requested}`) ||
+  VIDEOS.find((video) => bareId(video.id) === requested) ||
   VIDEOS.find((video) => String(video.id) === requested) ||
   null;
 
@@ -1012,6 +1018,18 @@ function mountAd() {
 
 /* ---- start -------------------------------------------------------------- */
 
+/* True when the server rendered a real video into this document (title filled
+   in, or a player mounted) instead of leaving the JS shell's placeholders. */
+function servedByServer() {
+  const title = $(".watch__title");
+  if (!title) return false;
+  /* `.trim()` is load-bearing: the shell's own text node carries surrounding
+     whitespace, so a whitespace-only title must not count as content. */
+  const text = String(title.textContent || "").trim();
+  if (!text) return false;
+  return text !== "Loading…" && text !== "This video is not available";
+}
+
 function renderNotFound() {
   const title = $("#watch-title");
   const caption = $("#watch-caption");
@@ -1056,6 +1074,24 @@ if (!loadError && current) {
   relatedItems = relatedVideos(current).slice(0, RELATED_PAGE);
   renderRelatedChunk();
   setupInfiniteScroll();
+} else if (servedByServer()) {
+  /* THE SERVER SAID THIS VIDEO IS PLAYABLE; WE DID NOT.
+     ---------------------------------------------------------------------
+     `current` is found by matching the address against the CACHED CATALOGUE,
+     whose ids are the database's own — numbers only. The public API does not
+     expose `source_id`, so a bot video (tg-<hex>) can never be found there.
+
+     Wiping the page to "This video is not available" in that case is how a
+     working bot video would be destroyed by its own script: the server had
+     already filled in the title, player, share links and "More like this" from
+     the row it read. So when the address names a video that the SERVER
+     resolved, leave its HTML alone; only a page the server also found nothing
+     for gets the not-found treatment. Previously this branch ran
+     unconditionally, which turned any client-side catalogue miss into a
+     visibly broken video. */
+  if (!$("#watch-player") || $(".watch__title")?.textContent.trim() === "Loading…") {
+    renderNotFound();
+  }
 } else {
   renderNotFound();
 }

@@ -252,37 +252,51 @@
 
   var prefetchedHtml = new Set();
 
-  /* Called when a card is hovered, focused, tapped or scrolled into view.
-     Both the JSON detail and the watch HTML are warmed; failures are ignored. */
+  /* PREFETCH IS MEMORY-ONLY. IT ISSUES NO NETWORK REQUEST.
+     -------------------------------------------------------------------------
+     This used to do two network things per call:
+       - `detail(key)` — a real GET to /api/videos/<id>. The watch page already
+         has the whole catalogue in memory, so this was a request whose answer
+         was sitting right there.
+       - `<link rel="prefetch" href="/watch/?v=<id>">` — an EXTRA full HTML
+         request, and to the legacy ?v= address, which the server answers with a
+         301 first. Two requests, one of them to a URL that redirects.
+     On a phone scrolling a related list that is a request per card, which is
+     exactly the read pattern that exhausted the D1 and KV allowances.
+
+     Now it reads the catalogue it already holds and stashes the row for the
+     watch page to pick up. Zero requests, zero D1, zero KV. A miss is a no-op:
+     the watch page falls back to its own single detail request, as before. */
   function prefetch(id) {
     var key = normaliseId(id);
     if (!key) return;
-    detail(key).then(function (video) {
+    /* THE IN-MEMORY CATALOGUE — one limit=500 request, already in flight or
+       already resolved. `load()` returns that same promise, so awaiting it here
+       NEVER issues a request of its own; it is the one the page already made. */
+    if (!catalogueInflight) return;
+    catalogueInflight.then(function (catalogue) {
+      var videos = (catalogue && catalogue.videos) || [];
+      var video = null;
+      var needle = String(key).replace(/^a/, "");
+      for (var i = 0; i < videos.length; i += 1) {
+        if (videos[i] && normaliseId(videos[i].id) === needle) { video = videos[i]; break; }
+      }
       if (!video) return;
+
+      /* The watch page reads this key. Nothing is fetched to fill it. */
       try {
         window.sessionStorage.setItem(detailKey(key), JSON.stringify(video));
-        /* One old prefetch is dropped with every new one, so the per-version
-           keys cannot pile up in a long session. */
         var stale = window.sessionStorage.getItem(DETAIL_PREFIX + "index");
         var list = [];
         try { list = JSON.parse(stale || "[]"); } catch (error) { list = []; }
-        list.push(detailKey(key));
+        if (list.indexOf(detailKey(key)) === -1) list.push(detailKey(key));
         if (list.length > 24) {
           var old = list.shift();
           window.sessionStorage.removeItem(old);
         }
         window.sessionStorage.setItem(DETAIL_PREFIX + "index", JSON.stringify(list));
       } catch (error) { /* storage full */ }
-    });
-    if (!prefetchedHtml.has(key)) {
-      prefetchedHtml.add(key);
-      try {
-        var link = document.createElement("link");
-        link.rel = "prefetch";
-        link.href = "/watch/?v=" + encodeURIComponent(key);
-        document.head.appendChild(link);
-      } catch (error) { /* prefetch is an optimisation only */ }
-    }
+    }).catch(function () { /* a miss is a no-op; the page loads its own detail */ });
   }
 
   /* Only in-page state: the persistent caches are gone, so there is nothing

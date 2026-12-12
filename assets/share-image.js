@@ -207,9 +207,15 @@
 
   /* Resolves { blob, width, height, size, layout, sourceWidth, sourceHeight }. */
   async function create(video) {
-    var id = String((video && video.id != null) ? video.id : "")
-      .replace(/[^0-9]/g, "").slice(0, 20);
-    if (!id) throw new Error("This video has no id yet.");
+    /* NEVER STRIP THE ID. `.replace(/[^0-9]/g, "")` turned a bot id
+       (tg-98882ffa340f) into 98882340 and the image was then built for a
+       DIFFERENT video. The share-image endpoint only stores numeric ids, so a
+       bot video now fails loudly ("no id") instead of publishing the wrong
+       picture — a wrong share card is worse than a missing one. */
+    var id = String((video && video.id != null) ? video.id : "").replace(/^a(?=\d)/, "");
+    if (!/^\d{1,20}$/.test(id)) {
+      throw new Error("This video cannot make a share image yet.");
+    }
 
     var thumb = String((video && video.thumbnail_url) || "").trim();
     if (!thumb || thumb === PLACEHOLDER || thumb.endsWith("/embed-placeholder.webp")) {

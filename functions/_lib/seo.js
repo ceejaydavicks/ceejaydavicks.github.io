@@ -59,9 +59,39 @@ export function slugify(value, max = 60) {
   return trimmed.replace(/-+$/g, "");
 }
 
-/* `/watch/61-legs-up-dick-in` — id first, then the slug. */
+/* THE TWO ID FORMS A WATCH ADDRESS MAY CARRY.
+   ----------------------------------------------------------------------------
+   - A site video is a number: 61, 489.
+   - A video that came from the Telegram bot keeps the bot's own id:
+     `tg-` followed by twelve lowercase hex characters (the Worker builds it as
+     `tg-${shortHash(fileUniqueId)}` — six random bytes, zero-padded).
+
+   THIS USED TO BE `.replace(/[^0-9]/g, "")` FOR BOTH, WHICH IS DATA LOSS, NOT
+   NORMALISATION. `tg-98882ffa340f` became `98882`: a perfectly well-formed
+   address that resolves to a DIFFERENT video. The bot's video therefore had no
+   reachable page at all — /watch/tg-98882ffa340f answered "This video is not
+   available" — and its related list, the sitemap entry and the shared link all
+   pointed at somebody else's video. Nothing was broken loudly, which is why it
+   survived.
+
+   Both forms are now preserved through the whole path: canonical URL, slug,
+   parse and back-link. The bot id is matched case-insensitively and emitted
+   lowercase, so one video has exactly one address. */
+const SLUG_ID = /^(?:\d{1,20}|tg-[0-9a-f]{12})$/i;
+
+/** The id exactly as it must appear in an address, or "" if there is none. */
+export function watchIdOf(value) {
+  /* The catalogue renders a numeric id as "a61"; the address is "61". Dropping
+     the prefix here (and nowhere else) keeps the browser and the server
+     producing byte-identical addresses for the same row. */
+  const raw = String(value == null ? "" : value).trim().toLowerCase().replace(/^a(?=\d)/, "");
+  return SLUG_ID.test(raw) ? raw : "";
+}
+
+/* `/watch/61-legs-up-dick-in`, `/watch/tg-98882ffa340f-sending-love`.
+   Id first, then the slug. */
 export function watchPath(id, title) {
-  const clean = String(id == null ? "" : id).replace(/[^0-9]/g, "").slice(0, 20);
+  const clean = watchIdOf(id);
   if (!clean) return "/";
   const slug = slugify(title);
   return slug ? `/watch/${clean}-${slug}` : `/watch/${clean}`;
@@ -74,6 +104,7 @@ export function watchUrl(origin, id, title) {
 /* Reads the id out of any of the accepted watch addresses:
      /watch/61-legs-up-dick-in   (current)
      /watch/61                   (title-less)
+     /watch/tg-98882ffa340f-sending-love   (a bot video, same shapes)
      /watch/?v=61  /watch?v=61   (the address the site used before)
      /watch/61?any=thing
    Returns { id, canonical:true|false } or null when the path is not a video.
@@ -82,11 +113,14 @@ export function watchUrl(origin, id, title) {
    in the query. The caller decides — this function only reads. */
 export function watchTarget(pathname, searchParams) {
   const path = String(pathname || "");
-  const match = /^\/watch\/(\d{1,20})(?:-([a-z0-9-]*))?\/?$/i.exec(path);
+  /* The id is greedy-but-bounded so a bot id keeps its `tg-<hex>` and the slug
+     that follows is still separable: /watch/tg-98882ffa340f-sending-love splits
+     into `tg-98882ffa340f` and `sending-love`. A numeric id behaves as before. */
+  const match = /^\/watch\/(tg-[0-9a-f]{12}|\d{1,20})(?:-([a-z0-9-]*))?\/?$/i.exec(path);
   if (match) {
-    const id = match[1];
+    const id = watchIdOf(match[1]);
     const slug = String(match[2] || "").toLowerCase();
-    const queryId = String((searchParams && searchParams.get("v")) || "").replace(/[^0-9]/g, "");
+    const queryId = watchIdOf((searchParams && searchParams.get("v")) || "");
     /* The path names the video. Any other query — an old `?v=` from a shared
        link, an old tracking parameter — is stripped by the caller's redirect
        to the same page without it, so the address a visitor ends up on is
@@ -94,7 +128,7 @@ export function watchTarget(pathname, searchParams) {
     const canonical = !queryId || queryId === id;
     return { id, slug, canonical, legacy: false, hasQuery: Boolean(queryId) };
   }
-  const legacyId = String((searchParams && searchParams.get("v")) || "").replace(/[^0-9]/g, "").slice(0, 20);
+  const legacyId = watchIdOf((searchParams && searchParams.get("v")) || "");
   if (legacyId) return { id: legacyId, slug: "", canonical: false, legacy: true };
   return null;
 }
