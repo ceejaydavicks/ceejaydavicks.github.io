@@ -1,4 +1,18 @@
-import { watchPathFor, safeMediaUrl, hasPlayableSource, isLeanRow } from "./watch-url.js";
+/* A MODULE MUST NOT DEPEND ON ANOTHER MODULE'S EXPORTS ARRIVING TOGETHER.
+   ---------------------------------------------------------------------------
+   A module specifier is resolved and fetched by the BROWSER, so the `v=` the
+   server appends to <script src="/assets/watch.js?v=…"> never reaches this
+   import. That is how a NEW watch.js could be served beside a STALE, cached
+   watch-url.js: this file asked for hasPlayableSource, the old one did not
+   export it, linking failed with a SyntaxError — and a module that fails to
+   link executes NOTHING. The visitor got a frozen skeleton, not an error.
+
+   The fix is to stop needing anything but stable exports. What is imported
+   here is now only what a watch-url.js from any recent deploy has defined; the
+   helpers this page needs were moved in, so a version skew can cost freshness,
+   never execution. Keep it that way: adding a new named export to the import
+   list reintroduces exactly this failure. */
+import { watchPathFor } from "./watch-url.js";
 
 /* ============================================================================
    THE WATCH PAGE — /watch/<id>-<slug>
@@ -21,6 +35,43 @@ const esc = (value) =>
   }[character]));
 
 const clean = (value) => (typeof value === "string" ? value.trim() : "");
+
+/* ---- the three helpers this page needs, kept LOCAL -----------------------
+   These live in watch-url.js, and importing them is what broke the page: a new
+   watch.js beside a stale cached watch-url.js asked for exports the old file
+   did not have, the module failed to LINK, and a module that fails to link runs
+   nothing at all — so the skeleton stayed and the video never played.
+
+   Nothing here is duplicated logic: watch-url.js keeps its own copies for the
+   home page and for the tests, and these are byte-identical to them. The single
+   import that remains is watchPathFor, which every version of that file has
+   defined, so a version skew can cost freshness but can never stop this module
+   from executing. */
+
+/* Does this row carry a source — and is this row even the full one?
+   /api/videos sends a LEAN card row (cardOf): no video_url, but always
+   has_thumb. A video that genuinely has no source has video_url === "".
+   Truthiness alone cannot tell those apart; has_thumb is the discriminator. */
+const cleanUrl = (value) => (typeof value === "string" ? value.trim() : "");
+const hasPlayableSource = (row) =>
+  Boolean(row) && Boolean(cleanUrl(row.video_url) || cleanUrl(row.embed_url));
+const isLeanRow = (row) => Boolean(row) && row.has_thumb != null;
+
+/* A URL, or "" when there is not one.
+   `new URL("", page)` returns the PAGE ITSELF, and its protocol is https:, so
+   validating the protocol after parsing accepted an ABSENT source and handed
+   back the watch page — which the <video> then tried to load as a video. The
+   empty check has to happen BEFORE parsing, not after. */
+const safeMediaUrl = (value, base) => {
+  const candidate = cleanUrl(value);
+  if (!candidate) return "";
+  try {
+    const parsed = new URL(candidate, base);
+    return ["http:", "https:"].includes(parsed.protocol) ? parsed.href : "";
+  } catch (error) {
+    return "";
+  }
+};
 
 /* A URL, or "" when there is not one. The empty check is BEFORE parsing:
    `new URL("", page)` returns the page itself, which is how an absent source
@@ -123,7 +174,7 @@ function rowToVideo(row) {
   const directUrl = safeUrl(videoUrl);
   const embed = /^https?:\/\//i.test(embedUrl) ? embedUrl : "";
 
-  const durationSeconds = window.VideoRules.seconds(row.duration_seconds) || window.VideoRules.seconds(row.duration);
+  const durationSeconds = RULES.seconds(row.duration_seconds) || RULES.seconds(row.duration);
 
   return {
     id: row.id != null ? `a${row.id}` : null,
@@ -162,7 +213,29 @@ function rowToVideo(row) {
   };
 }
 
-const isShort = (video) => window.VideoRules.isShort(video.durationSeconds);
+/* DURATION RULES, WITH THE SHARED MODULE AS A PREFERENCE.
+   window.VideoRules comes from assets/video-rules.js, a classic script loaded
+   with `defer` BEFORE this module — but "before" is not a guarantee. A failed
+   or blocked request for it left window.VideoRules undefined, and the first
+   call threw out of the module entirely, which is another way this page could
+   freeze with nothing rendered. The fallback below is the same 60-second rule
+   the module uses, so behaviour is identical whether it loaded or not. */
+const RULES = window.VideoRules || {
+  seconds(value) {
+    if (value == null || value === "") return 0;
+    const text = String(value).trim();
+    if (/^\d+(?:\.\d+)?$/.test(text)) return Number(text);
+    const parts = text.split(":").map(Number);
+    if (!parts.length || parts.some((n) => !Number.isFinite(n))) return 0;
+    return parts.reduce((total, part) => total * 60 + part, 0);
+  },
+  isShort(value) {
+    const seconds = this.seconds(value);
+    return seconds > 0 && seconds <= 60;
+  }
+};
+
+const isShort = (video) => RULES.isShort(video.durationSeconds);
 
 /* ---- data --------------------------------------------------------------- */
 
@@ -650,6 +723,17 @@ function renderPlayer(video) {
   frame.style.setProperty("--watch-ar", "16 / 9");
 
   const backdrop = playerBackdrop(video);
+
+  /* ADOPT THE SERVER'S <video> RATHER THAN REPLACING IT.
+     The server now writes the player, so it is already loading the clip when
+     this runs. Re-creating the element would throw away a request that is
+     already in flight — and on a slow phone that is the difference between
+     almost-instant and a second wait. Reusing it also means a module that
+     failed to run at all still leaves a working player behind, which is the
+     whole point of rendering it server-side.
+     `src` is only re-set when it differs from the source we are about to use,
+     so the adopted element is not restarted needlessly. */
+  const adopted = frame.querySelector("video");
   frame.replaceChildren();
 
   /* A Telegram post comes first: its value is valid, then it is played by the
@@ -696,7 +780,7 @@ function renderPlayer(video) {
     return;
   }
 
-  const media = document.createElement("video");
+  const media = adopted || document.createElement("video");
   media.controls = true;
   media.playsInline = true;
   media.preload = "metadata";
@@ -729,7 +813,10 @@ function renderPlayer(video) {
      start over loudly. */
   const mount = (autoplayOnLoad) => {
     media.autoplay = autoplayOnLoad;
-    media.src = sources[index];
+    /* Keep an already-loading element on the same source: re-assigning `src`
+       makes the browser discard and re-request everything it has buffered. */
+    const current = media.currentSrc || media.src || "";
+    if (current !== sources[index]) media.src = sources[index];
     if (autoplayOnLoad) {
       const started = media.play();
       if (started && typeof started.catch === "function") {
