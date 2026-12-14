@@ -14,11 +14,61 @@ export const CANONICAL_ORIGIN = "https://bootymansion.com";
 export const OG_LOGO = "/assets/og-logo-v2.png";
 
 /* The home page's own title: "BootyMansion - …" plus a short description of the
-   site, kept under 60 characters. The longer description belongs in
-   <meta name="description">. */
-export const HOME_TITLE = "BootyMansion - Curated Movies & Shorts";
+   site. 49 characters, so Google shows it whole. The longer description
+   belongs in <meta name="description">. */
+export const HOME_TITLE = "BootyMansion - Porn Videos, Movies & Shorts (18+)";
+
+/* THE HOME PAGE DESCRIPTION, word for word.
+   Set by the owner as the exact public copy, so it is written once here and
+   never composed or shortened: the same string is the meta description, the
+   og/twitter description, and the WebSite JSON-LD description. 297 characters;
+   Google shows roughly the first 155 of them, which is why the opening
+   sentence has to stand on its own — nothing is ever prepended.
+   Escaping happens at the point of use (escapeAttr / JSON.stringify), so the
+   apostrophes and quotes below are stored exactly as published. */
 export const HOME_DESCRIPTION =
-  "BootyMansion is an 18+ video library: curated Movies, quick Shorts and new picks, sorted by category and always one tap from playback.";
+  "Everyone's watching, and you won't stop at just one. See what's racking up 1M+ views, from sizzling Shorts to full-length Movies, with fresh videos dropping constantly and sorted so you find your favorite in seconds. No signup, no cost, just press play. Warning: one tap is never enough. 18+ only.";
+
+/* The paragraph UNDER the home grid — visible prose, not a meta tag.
+   Same six ideas as HOME_DESCRIPTION (Shorts, Movies, categories, no signup,
+   free, 18+) said in plain sentences, because a page that repeats its own
+   meta description verbatim under the fold is keyword stuffing. It is only
+   used when the admin has not written a site description of their own. */
+export const HOME_INTRO =
+  "BootyMansion keeps Shorts and full-length Movies in one place, sorted into categories so the next one is always a tap away. Everything here is free and needs no signup \u2014 just press play. 18+ only.";
+
+/* Is the admin's site description worth showing as the intro?
+   Same defect the category descriptions had: a stored value that is really a
+   leftover default, or a single line that just restates the page, reads as
+   filler under the grid. Anything too short to say two things is ignored, and
+   the home page keeps its own paragraph. */
+export function cleanCopy(text) {
+  const value = String(text == null ? "" : text)
+    .replace(/<[^>]*>/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (value.length < 60) return "";
+  if (value.split(/(?<=[.!?])\s+/).filter(Boolean).length < 2) return "";
+  return value;
+}
+
+/* The names Google may associate with the site (WebSite alternateName).
+   "Booty Mansion" is the spaced form people search; the bare domain is the
+   other. Neither adds a new page — this is the name of the site itself. */
+export const SITE_ALTERNATE_NAMES = ["Booty Mansion", "bootymansion.com"];
+
+/* ---- favicon set ----------------------------------------------------------
+   New file names, not the old /favicon-v2-* ones: those were served
+   `max-age=31536000, immutable`, so a browser that has them will never ask
+   again. A new name is the only way to replace a file under an immutable URL.
+   These are served for one day (see _headers and FAVICON_CACHE_CONTROL). */
+export const FAVICON_ICO = "/favicon.ico";
+export const FAVICON_48 = "/favicon-48x48.png";
+export const FAVICON_96 = "/favicon-96x96.png";
+export const FAVICON_192 = "/favicon-192x192.png";
+export const APPLE_TOUCH_ICON = "/apple-touch-icon.png";
+export const FAVICON_512 = "/icon-512.png";
+export const WEBMANIFEST = "/site.webmanifest";
 
 /* One route per public page. The home page is `/`; the three section pages are
    the existing `?view=` addresses (already what every link on the site points
@@ -189,7 +239,9 @@ function websiteJsonLd(origin) {
     "@context": "https://schema.org",
     "@type": "WebSite",
     name: SITE_NAME,
-    url: `${origin}/`
+    alternateName: [...SITE_ALTERNATE_NAMES],
+    url: `${origin}/`,
+    description: HOME_DESCRIPTION
   };
 }
 
@@ -229,6 +281,10 @@ export function sectionBreadcrumb(key, categoryName) {
 const MANAGED_META = /<meta\s+name="(?:description|robots|twitter:card|twitter:title|twitter:description|twitter:image)"[^>]*>\s*/gi;
 const MANAGED_OG = /<meta\s+property="og:(?:title|description|image|image:width|image:height|image:type|url|type|site_name)"[^>]*>\s*/gi;
 const MANAGED_LINKS = /<link\s+rel="canonical"[^>]*>\s*/gi;
+/* A static shell may still carry an older icon set (the /favicon-v2-* files are
+   cached for a year under those names). They are removed before the set below
+   is written, so no page ever offers two different favicons. */
+const MANAGED_ICONS = /<link\s+rel="(?:icon|shortcut icon|apple-touch-icon(?:-precomposed)?|manifest)"[^>]*>\s*/gi;
 const MANAGED_JSONLD = /<script\b[^>]*type=["']application\/ld\+json["'][^>]*>[\s\S]*?<\/script>\s*/gi;
 
 /**
@@ -257,6 +313,7 @@ export function injectHead(html, meta) {
     .replace(MANAGED_META, "")
     .replace(MANAGED_OG, "")
     .replace(MANAGED_LINKS, "")
+    .replace(MANAGED_ICONS, "")
     .replace(MANAGED_JSONLD, "")
     /* No date may be recoverable from hidden data either. */
     .replace(
@@ -299,10 +356,61 @@ export function injectHead(html, meta) {
 
   tags.push(`<link rel="canonical" href="${e(meta.canonical)}">`);
 
+  /* The favicon set, written here so every public page gets exactly the same
+     one from one place. The 48px .ico and the 48px PNG are the pair browsers
+     choose between; the apple-touch-icon is the home-screen tile; the manifest
+     carries the larger sizes. */
+  tags.push(
+    `<link rel="icon" href="${FAVICON_ICO}" sizes="48x48">`,
+    `<link rel="icon" type="image/png" sizes="48x48" href="${FAVICON_48}">`,
+    `<link rel="icon" type="image/png" sizes="96x96" href="${FAVICON_96}">`,
+    `<link rel="icon" type="image/png" sizes="192x192" href="${FAVICON_192}">`,
+    `<link rel="apple-touch-icon" sizes="180x180" href="${APPLE_TOUCH_ICON}">`,
+    `<link rel="manifest" href="${WEBMANIFEST}">`
+  );
+
   for (const data of meta.jsonLd || []) tags.push(jsonLdScript(data));
 
   head = head.replace(/\s+$/, "");
   return `${head}\n  ${tags.join("\n  ")}\n${rest}`;
+}
+
+/* ---- the favicon set, for a document that did not come from injectHead -----
+   Every page built by a Function goes through injectHead, which writes the
+   icons itself. Two kinds of document never do: the static files (404.html and
+   the shells) and anything served straight from the asset binding. This adds
+   the same set to those, and does nothing at all to a page that already has it
+   — so it is safe to run on every HTML response.
+
+   An old /favicon-v2-* link is REMOVED rather than left beside the new one:
+   those files are cached for a year under their own names, so a browser that
+   has them keeps showing the old logo for as long as the link is there. */
+export function ensureFaviconLinks(html) {
+  const doc = String(html || "");
+  if (!doc) return doc;
+
+  const set = [
+    `<link rel="icon" href="${FAVICON_ICO}" sizes="48x48">`,
+    `<link rel="icon" type="image/png" sizes="48x48" href="${FAVICON_48}">`,
+    `<link rel="icon" type="image/png" sizes="96x96" href="${FAVICON_96}">`,
+    `<link rel="icon" type="image/png" sizes="192x192" href="${FAVICON_192}">`,
+    `<link rel="apple-touch-icon" sizes="180x180" href="${APPLE_TOUCH_ICON}">`,
+    `<link rel="manifest" href="${WEBMANIFEST}">`
+  ].join("\n  ");
+
+  /* Already complete? Then leave the bytes alone (the ETag must not churn). */
+  if (doc.includes(`href="${FAVICON_48}"`) && doc.includes(`href="${WEBMANIFEST}"`)) {
+    return doc;
+  }
+
+  const stripped = doc.replace(
+    /\s*<link\s+rel="(?:icon|shortcut icon|apple-touch-icon(?:-precomposed)?|manifest)"[^>]*>/gi,
+    ""
+  );
+
+  return /<\/head>/i.test(stripped)
+    ? stripped.replace(/<\/head>/i, `  ${set}\n</head>`)
+    : stripped.replace(/<head\b[^>]*>/i, (head) => `${head}\n  ${set}`);
 }
 
 export { websiteJsonLd, breadcrumbJsonLd };

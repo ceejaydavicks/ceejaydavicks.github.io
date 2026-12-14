@@ -17,12 +17,16 @@
   <meta name="rating" content="adult">
   <meta name="RATING" content="RTA-5042-1996-1400-1577-RTA">
 
-  <!-- Brand assets (transparent PNG). -->
-  <link rel="icon" type="image/png" sizes="16x16" href="./assets/favicon-v2-16.png">
-  <link rel="icon" type="image/png" sizes="32x32" href="./assets/favicon-v2-32.png">
-  <link rel="icon" type="image/png" sizes="192x192" href="./assets/favicon-v2-192.png">
-  <link rel="apple-touch-icon" href="./assets/apple-touch-icon-v2.png">
-
+  <!-- The favicon set. Same six links on every page; written by
+       functions/_lib/seo.js so no two pages can disagree. Updating an icon
+       means a NEW file name — these are cached, and an old name keeps its
+       old bytes in every browser that already has it. -->
+  <link rel="icon" href="/favicon.ico" sizes="48x48">
+  <link rel="icon" type="image/png" sizes="48x48" href="/favicon-48x48.png">
+  <link rel="icon" type="image/png" sizes="96x96" href="/favicon-96x96.png">
+  <link rel="icon" type="image/png" sizes="192x192" href="/favicon-192x192.png">
+  <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
+  <link rel="manifest" href="/site.webmanifest">
   <!-- THEME BOOTSTRAP: runs before the stylesheet so the right theme paints first.
        Saved choice wins; otherwise the device setting decides; dark is the default. -->
   <script>
@@ -51,16 +55,16 @@
   </script>
 
   <!-- SITE NAME: visible branding, SEO title and meta copy all follow SITE_NAME in the script below. -->
-  <title>BootyMansion | Curated Video Entertainment</title>
-  <meta name="description" content="BootyMansion is a home for curated Movies, Shorts, and video picks.">
+  <title>BootyMansion - Porn Videos, Movies &amp; Shorts (18+)</title>
+  <meta name="description" content="Everyone's watching, and you won't stop at just one. See what's racking up 1M+ views, from sizzling Shorts to full-length Movies, with fresh videos dropping constantly and sorted so you find your favorite in seconds. No signup, no cost, just press play. Warning: one tap is never enough. 18+ only.">
   <meta name="author" content="BootyMansion">
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="BootyMansion">
-  <meta property="og:title" content="BootyMansion | Curated Video Entertainment">
-  <meta property="og:description" content="Explore Movies, Shorts, and the latest videos at BootyMansion.">
+  <meta property="og:title" content="BootyMansion - Porn Videos, Movies &amp; Shorts (18+)">
+  <meta property="og:description" content="Everyone's watching, and you won't stop at just one. See what's racking up 1M+ views, from sizzling Shorts to full-length Movies, with fresh videos dropping constantly and sorted so you find your favorite in seconds. No signup, no cost, just press play. Warning: one tap is never enough. 18+ only.">
   <meta name="twitter:card" content="summary">
-  <meta name="twitter:title" content="BootyMansion | Curated Video Entertainment">
-  <meta name="twitter:description" content="Explore Movies, Shorts, and the latest videos at BootyMansion.">
+  <meta name="twitter:title" content="BootyMansion - Porn Videos, Movies &amp; Shorts (18+)">
+  <meta name="twitter:description" content="Everyone's watching, and you won't stop at just one. See what's racking up 1M+ views, from sizzling Shorts to full-length Movies, with fresh videos dropping constantly and sorted so you find your favorite in seconds. No signup, no cost, just press play. Warning: one tap is never enough. 18+ only.">
 
   <!-- One remote font request, swap-in so text never waits on it. Falls back to system fonts offline.
        Preloaded because the header + section headings are above the fold. -->
@@ -239,6 +243,10 @@
 
     // Visible branding + SEO title/meta follow this value.
     let SITE_NAME = "BootyMansion";
+    /* The published home description, verbatim. Kept here as well as in the
+       <meta> tag because the static-preview fallback below has to be able to
+       write it; the server is the source of truth for every real request. */
+    const HOME_DESCRIPTION = "Everyone's watching, and you won't stop at just one. See what's racking up 1M+ views, from sizzling Shorts to full-length Movies, with fresh videos dropping constantly and sorted so you find your favorite in seconds. No signup, no cost, just press play. Warning: one tap is never enough. 18+ only.";
 
     // TELEGRAM: paste your full channel link, e.g. "https://t.me/yourchannel".
     // Leave it empty until you have the link; every Telegram button is rendered
@@ -1930,24 +1938,26 @@
          a page that reached the browser without that Function — a local static
          preview — falls back to building them from the site name here. */
       const serverRendered = document.documentElement.getAttribute("data-seo") === "1";
-      const suffix = " | Curated Video Entertainment";
+      /* Only reached when the page arrived without its Function (a static
+         preview), so it must still say what the server would have said. */
+      const suffix = " - Porn Videos, Movies & Shorts (18+)";
       if (!serverRendered) {
         document.title = `${SITE_NAME}${suffix}`;
         document.querySelector('meta[name="author"]')?.setAttribute("content", SITE_NAME);
         document.querySelector('meta[name="description"]')?.setAttribute(
           "content",
-          `${SITE_NAME} is a home for curated Movies, Shorts, and video picks.`
+          HOME_DESCRIPTION
         );
         document.querySelector('meta[property="og:site_name"]')?.setAttribute("content", SITE_NAME);
         document.querySelector('meta[property="og:title"]')?.setAttribute("content", `${SITE_NAME}${suffix}`);
         document.querySelector('meta[property="og:description"]')?.setAttribute(
           "content",
-          `Explore Movies, Shorts, and the latest videos at ${SITE_NAME}.`
+          HOME_DESCRIPTION
         );
         document.querySelector('meta[name="twitter:title"]')?.setAttribute("content", `${SITE_NAME}${suffix}`);
         document.querySelector('meta[name="twitter:description"]')?.setAttribute(
           "content",
-          `Explore Movies, Shorts, and the latest videos at ${SITE_NAME}.`
+          HOME_DESCRIPTION
         );
       }
 

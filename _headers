@@ -47,9 +47,10 @@
 /favicon-192.png
   Cache-Control: public, max-age=31536000, immutable
   X-Content-Type-Options: nosniff
-/apple-touch-icon.png
-  Cache-Control: public, max-age=31536000, immutable
-  X-Content-Type-Options: nosniff
+# (The old /apple-touch-icon.png rule lived here, with a one-year immutable
+# cache. The name is now used by the current icon, so it takes the one-day rule
+# further down instead — a year would pin the old bytes in every browser that
+# had already fetched them.)
 # The v2 brand set: same one-year immutable rule, new names so no browser can
 # keep serving the old logo from its cache.
 /favicon-v2-16.png
@@ -66,6 +67,34 @@
   X-Content-Type-Options: nosniff
 /apple-touch-icon-v2.png
   Cache-Control: public, max-age=31536000, immutable
+  X-Content-Type-Options: nosniff
+
+# ---- The favicon set: ONE DAY, not a year ---------------------------------
+# These are brand marks, not build artifacts, and the site owner must be able
+# to replace one without waiting out a twelve-month immutable cache. Each file
+# also has a NEW name, so a browser that still holds the old /favicon-v2-* set
+# simply stops using it.
+/favicon.ico
+  Cache-Control: public, max-age=86400
+  X-Content-Type-Options: nosniff
+/favicon-48x48.png
+  Cache-Control: public, max-age=86400
+  X-Content-Type-Options: nosniff
+/favicon-96x96.png
+  Cache-Control: public, max-age=86400
+  X-Content-Type-Options: nosniff
+/favicon-192x192.png
+  Cache-Control: public, max-age=86400
+  X-Content-Type-Options: nosniff
+/icon-512.png
+  Cache-Control: public, max-age=86400
+  X-Content-Type-Options: nosniff
+/site.webmanifest
+  Cache-Control: public, max-age=86400
+  X-Content-Type-Options: nosniff
+  Content-Type: application/manifest+json
+/apple-touch-icon.png
+  Cache-Control: public, max-age=86400
   X-Content-Type-Options: nosniff
 
 # ---- JS/CSS without a version: revalidate every time ----------------------

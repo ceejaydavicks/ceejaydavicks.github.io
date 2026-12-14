@@ -23,9 +23,11 @@
 import {
   breadcrumbJsonLd,
   clampText,
+  cleanCopy,
   cleanUrl,
   escapeAttr,
   HOME_DESCRIPTION,
+  HOME_INTRO,
   injectHead,
   SECTION_ROUTES,
   sectionBreadcrumb,
@@ -442,7 +444,16 @@ export async function pageMeta(env, url, catalogue = null) {
   /* One snapshot read for both: the site description and every category
      description. These used to be two separate settings reads per page. */
   const storedDescriptions = await snapshotDescriptions(env);
-  const siteDescription = storedDescriptions.siteDescription || HOME_DESCRIPTION;
+  /* The visible intro under the grid says the same thing as the description
+     crawlers read: Shorts, Movies, categories, no signup, free, 18+. It is
+     normally the admin's own copy from Settings, but if that copy was never
+     written for this site — a leftover default, or a single sentence that
+     repeats the <title> — the home page falls back to a calm paragraph on the
+     same themes. Nothing is added in front of the published description, and
+     nothing here is hidden: it is ordinary, visible text.
+     A category's own description always wins: an admin chose it for that page. */
+  const adminCopy = cleanCopy(storedDescriptions.siteDescription);
+  const siteDescription = adminCopy || HOME_DESCRIPTION;
   const descriptions = category
     ? new Map(
         Object.entries(storedDescriptions.categoryDescriptions || {}).map(([name, text]) => [
@@ -461,7 +472,13 @@ export async function pageMeta(env, url, catalogue = null) {
       siteDescription ||
       defaultIntro(section, categoryName);
   } else if (section === "home") {
-    introText = siteDescription || HOME_DESCRIPTION;
+    /* The <meta> description is written for a search result, not as a
+       paragraph: five sentences and a warning. Read aloud under the grid it
+       would repeat the tags word for word, which is exactly the keyword
+       stuffing this page must not do. So the home page's visible intro is a
+       short paragraph on the same themes — the admin's copy if they wrote one,
+       otherwise HOME_INTRO. */
+    introText = adminCopy || HOME_INTRO;
   } else {
     introText = siteDescription || defaultIntro(section, "");
   }
