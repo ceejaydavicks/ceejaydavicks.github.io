@@ -12,7 +12,7 @@
    the HTML at the edge instead of being hand-edited into every HTML file on
    every deploy. A new deploy therefore always ships new asset URLs.          */
 
-import { CANONICAL_ORIGIN, watchTarget } from "./_lib/seo.js";
+import { CANONICAL_ORIGIN, ensureFaviconLinks, watchTarget } from "./_lib/seo.js";
 import { injectWatchMeta, watchMeta } from "./_lib/watch-meta.js";
 import { isSearchNoindex } from "./_lib/seo-page.js";
 import { sitemapPathMatch, sitemapResponse } from "./_lib/sitemap.js";
@@ -547,6 +547,15 @@ export async function onRequest(context) {
     await finishMeter(meter, path, unreadable);
     return unreadable;
   }
+
+  /* THE FAVICON SET, ON EVERY PUBLIC PAGE.
+     Pages built by a Function (home, the section views, every watch page) get
+     their <head> from injectHead, which already writes these links. The static
+     files — 404.html, the shells — never pass through it, so the missing ones
+     are added here. Idempotent: a page that already carries the set is left
+     byte-for-byte alone, and the older /favicon-v2-* links are swapped out so
+     a page can never advertise two favicons. */
+  html = ensureFaviconLinks(html);
 
   const version = await deployVersion(context.env, url.origin);
   const body = versionHtml(html, version);
