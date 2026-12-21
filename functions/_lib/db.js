@@ -6,7 +6,7 @@
 
 import { cacheApi } from "./edge-cache.js";
 
-const SCHEMA = [
+export const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS videos (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     title TEXT NOT NULL,
@@ -214,8 +214,28 @@ async function migrate(env) {
 }
 
 /* Bump this whenever SCHEMA, LATE_COLUMNS or LATE_INDEXES changes: it is what
-   tells a cold isolate that the bootstrap is already done. */
-const SCHEMA_REVISION = "2026-11-02.1";
+   tells a cold isolate that the bootstrap is already done.
+   2026-12-21: the embed_data column shipped (PR #57) WITHOUT a bump here, so
+   migrate() was skipped on the live database, every query naming embed_data
+   failed ("no such column") and the catalogue went blank until the column was
+   added by hand. If you change anything below, BUMP THIS LINE. */
+const SCHEMA_REVISION = "2026-12-21.1";
+
+/* Fingerprint of the schema structures below. The test suite recomputes it —
+   if SCHEMA, LATE_COLUMNS or LATE_INDEXES change without this value changing,
+   the test fails. That is the mechanical reminder to also bump
+   SCHEMA_REVISION above: the revision is what makes a running site re-run the
+   migration, and forgetting it is what blanked bootymansion.com on 2026-12-21. */
+export function computeSchemaFingerprint() {
+  const text = JSON.stringify([SCHEMA, LATE_COLUMNS, LATE_INDEXES]);
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < text.length; i += 1) {
+    hash ^= text.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return hash.toString(16).padStart(8, "0");
+}
+export const SCHEMA_FINGERPRINT = "f607f39c";
 const SCHEMA_REVISION_KEY = "schema_revision";
 
 /* Which revision this isolate has already confirmed. */

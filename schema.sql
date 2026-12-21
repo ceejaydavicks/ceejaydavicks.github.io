@@ -4,8 +4,12 @@
 -- The Pages Functions create these tables automatically on the first request,
 -- so running this file is optional. Databases created by an older build are
 -- upgraded in place on the first request (missing columns are added, the
--- Telegram index is created). It is here for reference and for anyone who
--- prefers `npx wrangler d1 execute <db> --remote --file=./schema.sql`.
+-- Telegram index is created) — but ONLY when SCHEMA_REVISION in
+-- functions/_lib/db.js was bumped along with the schema change. Change this
+-- file AND db.js together, and always bump SCHEMA_REVISION (2026-12-21: a
+-- forgotten bump is what blanked the live catalogue). It is here for reference
+-- and for anyone who prefers
+-- `npx wrangler d1 execute <db> --remote --file=./schema.sql`.
 -- ---------------------------------------------------------------------------
 
 CREATE TABLE IF NOT EXISTS videos (
