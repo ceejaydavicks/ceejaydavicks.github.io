@@ -713,6 +713,158 @@ function renderTelegramPost(frame, post, backdrop) {
   }
 }
 
+/* ---- framed embeds: provider iframes and sandboxed widgets ---------------
+   LOCAL COPIES of the builders in watch-url.js — see the version-skew note at
+   the top of this file: only watchPathFor may be imported, so these are kept
+   byte-identical to the copies the tests drive. */
+
+export const PROVIDER_IFRAME_SANDBOX =
+  "allow-scripts allow-same-origin allow-presentation allow-popups allow-forms";
+const WIDGET_IFRAME_SANDBOX =
+  "allow-scripts allow-popups allow-presentation allow-forms";
+
+const WIDGET_ATTR_RE = /^data-[a-z0-9-]{1,40}$/i;
+const CONTAINER_ID_RE = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/;
+
+/** The parsed `embed_data` JSON of a row, or null. Never trusts the column. */
+function embedDataOf(row) {
+  const raw = String((row && row.embed_data) || "").trim();
+  if (!raw || raw.length > 4000) return null;
+  try {
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : null;
+  } catch (error) {
+    return null;
+  }
+}
+
+/**
+ * The aspect ratio the player box reserves, so nothing jumps while an embed
+ * loads: the iframe's saved integer size when it has one, the row's saved
+ * orientation next, and 16:9 by default.
+ */
+function embedRatio(row) {
+  const data = embedDataOf(row);
+  const width = data && Number(data.width) > 0 ? Number(data.width) : 0;
+  const height = data && Number(data.height) > 0 ? Number(data.height) : 0;
+  if (width && height) return `${width} / ${height}`;
+  if (row && String(row.orientation || "") === "vertical") return "9 / 16";
+  return "16 / 9";
+}
+
+/**
+ * The validated widget spec of a script embed: its https loader, its data-*
+ * attributes, its container id. Returns null for anything else, so a bad row
+ * renders as "cannot be shown here" instead of guessing.
+ */
+function widgetSpecOf(row) {
+  if (!row || String(row.embed_type || "").trim() !== "script") return null;
+  const src = String(row.embed_url || "").trim();
+  let parsed;
+  try {
+    parsed = new URL(src);
+  } catch (error) {
+    return null;
+  }
+  if (parsed.protocol !== "https:" || !parsed.hostname.includes(".")) return null;
+  const data = embedDataOf(row) || {};
+  const attrs = {};
+  const rawAttrs = data.attrs && typeof data.attrs === "object" ? data.attrs : {};
+  let count = 0;
+  for (const name of Object.keys(rawAttrs)) {
+    if (!WIDGET_ATTR_RE.test(name) || count >= 24) continue;
+    attrs[name] = String(rawAttrs[name] == null ? "" : rawAttrs[name]).slice(0, 500);
+    count += 1;
+  }
+  const container = CONTAINER_ID_RE.test(String(data.container || "")) ? String(data.container) : "";
+  return { src: parsed.href.slice(0, 2048), attrs, container };
+}
+
+function escapeAttr(value) {
+  return String(value)
+    .replace(/&/g, "&amp;")
+    .replace(/"/g, "&quot;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+}
+
+/**
+ * The srcdoc document of a widget frame: the stored loader and attributes,
+ * rebuilt here — inside the widget sandbox, so the only things that run are
+ * the script we named, from the https host we kept.
+ */
+function widgetSrcdoc(spec) {
+  if (!spec || !spec.src) return "";
+  const parts = [`src="${escapeAttr(spec.src)}"`];
+  for (const name of Object.keys(spec.attrs).sort()) {
+    if (!WIDGET_ATTR_RE.test(name)) continue;
+    parts.push(`${name}="${escapeAttr(spec.attrs[name])}"`);
+  }
+  const script = `<script ${parts.join(" ")}></script>`;
+  const body = spec.container
+    ? `<div id="${escapeAttr(spec.container)}" style="width:100%">${script}</div>`
+    : script;
+  return (
+    "<!doctype html><html><head><meta charset=\"utf-8\">" +
+    "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">" +
+    "</head><body style=\"margin:0;background:transparent\">" +
+    body +
+    "</body></html>"
+  );
+}
+
+function mountEmbedFrame(frame, video, backdrop, build) {
+  frame.style.setProperty("--watch-ar", embedRatio(video));
+
+  const holder = document.createElement("div");
+  holder.className = "watch__embed is-loading";
+  const skeleton = document.createElement("div");
+  skeleton.className = "watch__embed-skeleton";
+  skeleton.setAttribute("aria-hidden", "true");
+  holder.append(skeleton);
+  frame.append(...(backdrop ? [backdrop] : []), holder);
+
+  let settled = false;
+  const settle = (loaded) => {
+    if (settled) return;
+    settled = true;
+    clearTimeout(timer);
+    holder.classList.remove("is-loading");
+    skeleton.remove();
+    if (!loaded) {
+      const url = safeUrl(video.embedUrl);
+      if (url) {
+        const link = document.createElement("a");
+        link.className = "watch__embed-open";
+        link.href = url;
+        link.target = "_blank";
+        link.rel = "noopener noreferrer";
+        link.textContent = "Open original";
+        holder.append(link);
+      }
+    }
+  };
+  const timer = setTimeout(() => settle(false), EMBED_READY_MS);
+
+  const built = build();
+  built.addEventListener("load", () => {
+    if (!settled) {
+      settle(true);
+      return;
+    }
+    /* It loaded after the button appeared: the escape hatch has done its
+       job and the frame is now usable. */
+    const open = holder.querySelector(".watch__embed-open");
+    if (open) open.remove();
+    holder.classList.remove("is-failed");
+  });
+  built.addEventListener("error", () => {
+    holder.classList.add("is-failed");
+    settle(false);
+  });
+  holder.append(built);
+}
+
 function renderPlayer(video) {
   const frame = $("#watch-player");
   if (!frame || !video) return;
@@ -750,19 +902,53 @@ function renderPlayer(video) {
     return;
   }
 
-  if (video.embedUrl) {
-    const iframe = document.createElement("iframe");
-    const embed = new URL(video.embedUrl);
-    embed.searchParams.set("autoplay", "1");
-    embed.searchParams.set("muted", "1");
-    iframe.src = embed.href;
-    iframe.title = `${video.title} video`;
-    iframe.loading = "eager";
-    iframe.referrerPolicy = "strict-origin-when-cross-origin";
-    iframe.allow = "autoplay; encrypted-media; fullscreen; picture-in-picture";
-    iframe.setAttribute("allowfullscreen", "");
-    frame.append(...(backdrop ? [backdrop] : []), iframe);
+  /* A third-party widget runs in a sandboxed srcdoc frame WITHOUT
+     allow-same-origin: it can never read this site's cookies, localStorage or
+     the admin session. The only things that run are the https loader and the
+     data-* attributes the parser kept. */
+  if (video.embedType === "script") {
+    const spec = widgetSpecOf(video);
+    if (spec) {
+      mountEmbedFrame(frame, video, backdrop, () => {
+        const iframe = document.createElement("iframe");
+        iframe.srcdoc = widgetSrcdoc(spec);
+        iframe.title = `${video.title} widget`;
+        iframe.loading = "lazy";
+        iframe.referrerPolicy = "no-referrer-when-downgrade";
+        iframe.allow = "autoplay; fullscreen; picture-in-picture; encrypted-media";
+        iframe.setAttribute("allowfullscreen", "");
+        iframe.setAttribute("sandbox", WIDGET_IFRAME_SANDBOX);
+        return iframe;
+      });
+      return;
+    }
+    /* A stored widget that no longer validates: never guess, never build a
+       script from it, just explain it. */
+    frame.append(...(backdrop ? [backdrop] : []), makeFallback(video));
     return;
+  }
+
+  if (video.embedUrl) {
+    const embed = safeUrl(video.embedUrl);
+    if (embed) {
+      mountEmbedFrame(frame, video, backdrop, () => {
+        const iframe = document.createElement("iframe");
+        const target = new URL(embed);
+        target.searchParams.set("autoplay", "1");
+        target.searchParams.set("muted", "1");
+        iframe.src = target.href;
+        iframe.title = `${video.title} video`;
+        iframe.loading = "lazy";
+        iframe.referrerPolicy = "no-referrer-when-downgrade";
+        iframe.allow = "autoplay; fullscreen; picture-in-picture; encrypted-media";
+        iframe.setAttribute("allowfullscreen", "");
+        /* A real provider's player may use its own storage, but nothing gets
+           to move the top page: allow-top-navigation is deliberately absent. */
+        iframe.setAttribute("sandbox", PROVIDER_IFRAME_SANDBOX);
+        return iframe;
+      });
+      return;
+    }
   }
 
   /* EVERY KNOWN SOURCE, NOT JUST THE FIRST.

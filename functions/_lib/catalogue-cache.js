@@ -110,6 +110,7 @@ const SNAPSHOT_COLUMNS = [
   "embed_url",
   "embed_type",
   "embed_post",
+  "embed_data",
   "duration",
   "duration_seconds",
   '"views"',

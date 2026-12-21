@@ -19,6 +19,11 @@ const SCHEMA = [
        the widget itself from those two values. Empty for every other row. */
     embed_type TEXT NOT NULL DEFAULT '',
     embed_post TEXT NOT NULL DEFAULT '',
+    /* The inert extras of an embed, JSON — never markup. An iframe keeps its
+       integer width/height; a script widget keeps its data-* attributes and
+       its container id. The watch page rebuilds the sandboxed frame from these
+       columns alone. */
+    embed_data TEXT NOT NULL DEFAULT '',
     duration TEXT NOT NULL DEFAULT '',
     duration_seconds INTEGER NOT NULL DEFAULT 0,
     "views" TEXT NOT NULL DEFAULT '',
@@ -162,10 +167,13 @@ const LATE_COLUMNS = [
   /* Stable R2 URL of the generated 1200x630 share image for link previews. */
   ["share_image_url", "ALTER TABLE videos ADD COLUMN share_image_url TEXT NOT NULL DEFAULT ''"],
   /* How a pasted embed code is played: '' (an ordinary embed link), "telegram"
-     (the post widget) or "iframe". */
+     (the post widget), "iframe" or "script" (a sandboxed third-party widget). */
   ["embed_type", "ALTER TABLE videos ADD COLUMN embed_type TEXT NOT NULL DEFAULT ''"],
   /* The Telegram post reference the widget is built from: "channel/123". */
-  ["embed_post", "ALTER TABLE videos ADD COLUMN embed_post TEXT NOT NULL DEFAULT ''"]
+  ["embed_post", "ALTER TABLE videos ADD COLUMN embed_post TEXT NOT NULL DEFAULT ''"],
+  /* JSON extras of an embed: iframe width/height, or a widget's data-*
+     attributes and container id. Never markup. */
+  ["embed_data", "ALTER TABLE videos ADD COLUMN embed_data TEXT NOT NULL DEFAULT ''"]
 ];
 
 /* One Telegram message may only ever produce one row: webhook updates are
@@ -279,6 +287,7 @@ export const VIDEO_COLUMNS = [
   "embed_url",
   "embed_type",
   "embed_post",
+  "embed_data",
   "duration",
   "duration_seconds",
   "views",
@@ -474,10 +483,11 @@ export async function insertVideo(env, values) {
   const result = await env.DB.prepare(
     `INSERT INTO videos
        (title, creator, thumbnail_url, video_url, embed_url, embed_type, embed_post,
+        embed_data,
         duration, duration_seconds,
         "views", tag, tags, caption, orientation, featured, pinned, source, source_id,
         thumb_source, tg_chat, tg_message_id, source_url, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   )
     .bind(
       values.title,
@@ -487,6 +497,7 @@ export async function insertVideo(env, values) {
       values.embed_url,
       values.embed_type || "",
       values.embed_post || "",
+      values.embed_data || "",
       values.duration,
       values.duration_seconds || 0,
       values.views,
@@ -521,7 +532,7 @@ export async function updateVideo(env, id, values) {
   await env.DB.prepare(
     `UPDATE videos SET
        title = ?, creator = ?, thumbnail_url = ?, video_url = ?, embed_url = ?,
-       embed_type = ?, embed_post = ?,
+       embed_type = ?, embed_post = ?, embed_data = ?,
        duration = ?, duration_seconds = ?, "views" = ?, tag = ?, tags = ?, caption = ?,
        orientation = ?, featured = ?, pinned = ?, thumb_source = ?
      WHERE id = ?`
@@ -534,6 +545,7 @@ export async function updateVideo(env, id, values) {
       values.embed_url,
       values.embed_type || "",
       values.embed_post || "",
+      values.embed_data || "",
       values.duration,
       values.duration_seconds || 0,
       values.views,

@@ -818,7 +818,7 @@
                 <input id="f-moment" type="range" min="0" max="30" step="0.5" value="1">
                 <output id="moment-value">1.0s</output>
               </label>
-              <p class="hint" id="regenerate-hint">Takes a frame from the video and stores it in R2.</p>
+              <p class="hint" id="regenerate-hint">Takes a frame from the video and stores it in R2. The frame is taken in the browser — this hosting's runtime cannot decode video, so there is no server-side extraction. If the video's host refuses to send the file (hotlink block or expired link), no frame can be taken and one must be uploaded by hand.</p>
             </div>
           </div>
 
@@ -860,20 +860,13 @@
             <input id="f-video-file" type="file" accept="video/mp4,video/webm,video/quicktime,video/x-m4v" hidden>
           </div>
 
-          <div class="field">
-            <label for="f-embed">Embed link</label>
-            <input id="f-embed" type="url" placeholder="https://www.youtube.com/embed/…">
-            <p class="hint">Shown in an iframe player. A Telegram post link (<code>t.me/channel/123</code>) is turned into an embed automatically. Use either a video URL or an embed link.</p>
-          </div>
-        </div>
-
-        <!-- The embed code stands on its own so it stays reachable when a row
+        <!-- The embed stands on its own so it stays reachable when a row
              that already plays as an embed is edited (the file fields above are
-             only part of adding a video). -->
+             only part of adding a video). One field for every kind of embed. -->
         <div class="field" id="embed-code-field">
-          <label for="f-embed-code">Embed code</label>
-          <textarea id="f-embed-code" spellcheck="false" placeholder="&lt;script async src=&quot;https://telegram.org/js/telegram-widget.js?24&quot; data-telegram-post=&quot;channel/123&quot; data-width=&quot;100%&quot;&gt;&lt;/script&gt;"></textarea>
-          <p class="hint">Paste an embed code, e.g. a Telegram post widget. Use either a video URL, an embed link or an embed code.</p>
+          <label for="f-embed-code">Embed</label>
+          <textarea id="f-embed-code" spellcheck="false" placeholder="&lt;iframe …&gt;  ·  https://www.youtube.com/watch?v=…  ·  &lt;script async src=&quot;https://…&quot; data-…&gt;&lt;/script&gt;"></textarea>
+          <p class="hint">Paste an iframe code, an embed link, a page link from a supported site (YouTube, Vimeo, Dailymotion, Streamable, X, Telegram) or a script widget code. Telegram post links and widget codes keep working. Nothing pasted here is stored or run as markup — only safe, inert values. Use either a video URL or an embed — not both.</p>
           <p class="hint embed-detect" id="embed-detect" aria-live="polite"></p>
         </div>
       </div>
@@ -1147,9 +1140,11 @@
       ]);
     }
 
-    /* Official provider posters. YouTube publishes a predictable URL; Vimeo
-       is resolved server-side through its oEmbed endpoint. Unknown hosts
-       return "" so the admin asks for an upload instead of saving a logo. */
+    /* Official provider posters and lengths. YouTube publishes a predictable
+       poster URL (but no length without an API key); Vimeo and Dailymotion are
+       resolved server-side through their oEmbed endpoints and report their own
+       duration. Unknown hosts get { url: "", duration: 0 } so the admin asks
+       for an upload and a typed duration instead of saving a logo. */
     function youtubePoster(url) {
       try {
         const parsed = new URL(url);
@@ -1169,16 +1164,20 @@
 
     async function officialEmbedThumbnail(url) {
       const youtube = youtubePoster(url);
-      if (youtube) return youtube; // no request needed for the common case
+      if (youtube) return { url: youtube, duration: 0 }; // no request needed for the common case
       try {
-        // The server knows the Vimeo oEmbed lookup and returns "" for any host
-        // that publishes no official poster.
+        // The server knows the Vimeo and Dailymotion oEmbed lookups and returns
+        // "" for any host that publishes no official poster. `duration` is real
+        // seconds when the provider publishes a length, else 0.
         const data = await withTimeout(
           api(`/api/embed-thumbnail?url=${encodeURIComponent(url)}`), 8000
         );
-        return String(data.url || "");
+        return {
+          url: String(data.url || ""),
+          duration: Number(data.duration) || 0
+        };
       } catch (error) {
-        return "";
+        return { url: "", duration: 0 };
       }
     }
 
@@ -1341,22 +1340,6 @@
     const editor = $("#editor");
     let uploadedVideoFile = null;
 
-    /* A pasted embed CODE belongs in the embed code box. When the admin has
-       pasted widget markup into the link field, it is moved there and the
-       link is emptied, so only one of the two ever carries it. */
-    function routeEmbedLinkInput() {
-      const box = $("#f-embed");
-      const code = $("#f-embed-code");
-      if (!box || !code) return;
-      const value = box.value.trim();
-      if (!/[<>]/.test(value)) return;
-      code.value = value;
-      box.value = "";
-      updateEmbedDetect();
-      const conflict = embedSourceConflict();
-      if (conflict) toast(conflict, true);
-    }
-
     function openEditor(video = null) {
       state.editingId = video ? video.id : null;
       state.thumbSource = video ? video.thumb_source || "" : "";
@@ -1369,15 +1352,13 @@
       $("#f-caption").value = video ? video.caption || "" : "";
       $("#f-thumb").value = video ? video.thumbnail_url : "";
       $("#f-video").value = video ? video.video_url : "";
-      $("#f-embed").value = video ? video.embed_url : "";
-      /* Only what the server kept is shown: a Telegram post comes back as its
-         own reference, never as the markup that was pasted. */
-      $("#f-embed-code").value =
-        video && video.embed_type === "telegram" && video.embed_post
-          ? `https://t.me/${video.embed_post}`
-          : "";
-      /* Shows what the SERVER stored ("Detected Telegram post: …"), never the
-         markup that was pasted, and nothing at all for an ordinary row. */
+      /* Only what the server kept is shown: the snippet is REBUILT from the
+         stored columns (a t.me link, the iframe address, or a fresh widget
+         tag) — never the markup that was pasted — so re-saving it round-trips
+         through the parser to the same inert values. */
+      $("#f-embed-code").value = embedCodeForRow(video);
+      /* Shows what the SERVER stored ("Iframe: example.com", "Script widget:
+         example.org", "Telegram post: …"), never the pasted markup. */
       updateEmbedDetect();
       $("#f-duration").value = video ? video.duration || secondsToLabel(video.duration_seconds) : "";
       updateDurationHint();
@@ -1385,12 +1366,12 @@
       $("#f-orientation").value = video && video.orientation === "vertical" ? "vertical" : "horizontal";
       $("#editor-delete").hidden = !video;
 
-      /* The file is only edited when the video is added. The embed code stays
-         usable while editing a row that already plays as an embed, so it can
-         be replaced or cleared. */
-      const storedTelegram = Boolean(video && video.embed_type === "telegram");
+      /* The file is only edited when the video is added. The embed stays
+         usable while editing a row that already plays as an embed — any kind,
+         not just Telegram — so it can be replaced or cleared. */
+      const storedEmbed = Boolean(video && (video.embed_type || video.embed_url || video.embed_post));
       $("#source-fields").hidden = Boolean(video);
-      $("#embed-code-field").hidden = Boolean(video) && !storedTelegram;
+      $("#embed-code-field").hidden = Boolean(video) && !storedEmbed;
 
       clearThumbAlert();
       $("#video-hint").textContent = "MP4, WebM or MOV, up to 95 MB. Bigger files: send them to your Telegram bot.";
@@ -1439,9 +1420,9 @@
     function updateDurationHint() {
       const node = $("#duration-hint");
       const seconds = durationToSeconds($("#f-duration").value);
-      /* An embed never reports its own length, so the duration is required for
-         an embed link AND for an embed code (a Telegram post included). */
-      const hasEmbed = Boolean($("#f-embed").value.trim() || $("#f-embed-code").value.trim());
+      /* An embed usually cannot report its own length, so the duration is
+         required for an embed (any kind). */
+      const hasEmbed = Boolean($("#f-embed-code").value.trim());
       const embedMissing = hasEmbed && !seconds;
       const warning = $("#duration-required");
       if (warning) warning.hidden = !embedMissing;
@@ -1465,8 +1446,7 @@
         tags: tags.join(", "),
         thumbnail_url: $("#f-thumb").value.trim(),
         video_url: $("#f-video").value.trim(),
-        embed_url: $("#f-embed").value.trim(),
-        /* The server parses this and stores only the extracted value. */
+        /* The server parses this and stores only the extracted, inert values. */
         embed_code: $("#f-embed-code").value.trim(),
         duration: $("#f-duration").value.trim(),
         duration_seconds: durationToSeconds($("#f-duration").value),
@@ -1479,38 +1459,66 @@
     const MAX_VIDEO_BYTES = 95 * 1024 * 1024;
     const VIDEO_MIME = ["video/mp4", "video/webm", "video/quicktime", "video/x-m4v"];
 
-    /* A Telegram post link is a valid embed URL once it carries ?embed=1.
-       Accepts t.me/<name>/<id>, t.me/s/<name>/<id>, telegram.me/… and @name/123. */
-    function toEmbedUrl(value) {
-      const raw = String(value || "").trim();
-      if (!raw) return "";
-      const match = raw.match(
-        /^(?:https?:\/\/)?(?:www\.)?(?:t|telegram)\.me\/(?:s\/)?([A-Za-z0-9_]{4,})\/(\d+)/i
-      );
-      if (!match) return raw;
-      return `https://t.me/${match[1]}/${match[2]}?embed=1`;
-    }
-
     /* ---- embed code --------------------------------------------------
-       The panel parses a pasted embed code exactly like the server does
+       The panel parses a paste exactly like the server does
        (functions/_lib/embed-code.js), so the admin sees the outcome before
-       saving. This copy only reports; the server still validates and is the
-       only place a value is ever stored. Nothing here renders the paste. */
+       saving. KEEP THESE TWO IN SYNC — this copy only reports; the server
+       still validates and is the only place a value is ever stored. Nothing
+       here renders or runs the paste. */
     const EMBED_REJECTED =
-      "This embed code isn't supported. Paste a Telegram post widget code or an iframe code.";
+      "This embed code isn't supported. Paste an iframe code, an embed link, or a script widget with data- attributes.";
+    const EMBED_INLINE_SCRIPT =
+      "Inline script code cannot be stored or run. Paste a widget that loads from an https URL.";
+    const EMBED_NOT_HTTPS =
+      "Embed sources must use https — javascript:, data: and plain http are refused.";
+    const EMBED_WIDGET_PIECES =
+      "A script widget may contain only one <script src=\"https://…\"> (with optional data- attributes) and an optional container <div id=\"…\">.";
+    const EMBED_WIDGET_ATTRS =
+      "Only src, async, defer and data-* attributes can be kept on the widget script.";
     const TELEGRAM_POST_RE = /^[A-Za-z0-9_]{4,32}\/\d+$/;
     const TME_RE =
       /^(?:https?:\/\/)?(?:www\.)?(?:t|telegram)\.me\/(?:s\/)?([A-Za-z0-9_]{4,32})\/(\d+)(?:[?#].*)?$/i;
     const EMBED_SCRIPT_RE = /<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi;
     const EMBED_SCRIPT_OPEN_RE = /<script\b([^>]*?)\/?>/gi;
     const EMBED_IFRAME_RE = /<iframe\b([^>]*)>/gi;
-    const EMBED_SRC_RE = /(?:^|\s)src\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/i;
-    const EMBED_POST_RE = /(?:^|\s)data-telegram-post\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/i;
+    const WIDGET_ATTR_RE = /^data-[a-z0-9-]{1,40}$/i;
+    const CONTAINER_ID_RE = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/;
+    const ALLOWED_SCRIPT_ATTR = /^(?:src|async|defer|data-[a-z0-9-]{1,40})$/i;
 
-    function embedAttr(attributes, pattern) {
+    /* Pasted markup encodes entities in attribute values (&amp; and friends);
+       a browser decodes them before following the URL, so this does too. */
+    function embedAttrDecode(value) {
+      return String(value)
+        .replace(/&amp;/gi, "&")
+        .replace(/&quot;/gi, '"')
+        .replace(/&#0*39;|&apos;/gi, "'")
+        .replace(/&lt;/gi, "<")
+        .replace(/&gt;/gi, ">");
+    }
+
+    function embedAttr(attributes, name) {
+      const pattern = new RegExp(
+        `(?:^|\\s)${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s"'>]+))`,
+        "i"
+      );
       const match = pattern.exec(attributes || "");
       if (!match) return null;
-      return match[1] != null ? match[1] : match[2] != null ? match[2] : match[3] != null ? match[3] : "";
+      const value = match[1] != null ? match[1] : match[2] != null ? match[2] : match[3] != null ? match[3] : "";
+      return embedAttrDecode(value);
+    }
+
+    function embedAllAttrs(attributes) {
+      const out = [];
+      const re = /([a-zA-Z_:@][-a-zA-Z0-9_:.]*)\s*(?:=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+)))?/g;
+      let match;
+      while ((match = re.exec(attributes || ""))) {
+        const value = match[2] != null ? match[2] : match[3] != null ? match[3] : match[4] != null ? match[4] : null;
+        out.push({
+          name: match[1],
+          value: value == null ? null : embedAttrDecode(value)
+        });
+      }
+      return out;
     }
 
     function telegramPostOf(value) {
@@ -1523,72 +1531,13 @@
       return match ? `${match[1]}/${match[2]}` : "";
     }
 
-    /* The same accepted address as the watch page builds, never taken from
-       the paste. */
-    function telegramFromCode(text) {
-      EMBED_SCRIPT_RE.lastIndex = 0;
-      const scripts = [];
-      let match;
-      while ((match = EMBED_SCRIPT_RE.exec(text))) {
-        scripts.push({ attributes: match[1] || "", body: match[2] || "" });
-      }
-      if (!scripts.length) {
-        EMBED_SCRIPT_OPEN_RE.lastIndex = 0;
-        while ((match = EMBED_SCRIPT_OPEN_RE.exec(text))) {
-          scripts.push({ attributes: match[1] || "", body: "" });
-        }
-      }
-      const inline = scripts.some(
-        (script) => !embedAttr(script.attributes, EMBED_SRC_RE) && Boolean(String(script.body).trim())
-      );
-      for (const script of scripts) {
-        const src = embedAttr(script.attributes, EMBED_SRC_RE);
-        if (!src || !src.trim()) continue;
-        let parsed;
-        try {
-          parsed = new URL(src.trim());
-        } catch (error) {
-          continue;
-        }
-        if (parsed.protocol !== "https:" || parsed.hostname !== "telegram.org") continue;
-        const post = telegramPostOf(embedAttr(script.attributes, EMBED_POST_RE));
-        return post ? { ok: true, profile: "telegram", post } : { ok: false, inline };
-      }
-      return { ok: false, inline, scripts: scripts.length };
+    function embedRejected(error) {
+      return { ok: false, error: error || EMBED_REJECTED, type: "", post: "", url: "", frame: null, widget: null };
     }
 
-    /* What a pasted text means — the panel's mirror of parseEmbedCode(). */
-    function parseEmbedCode(raw) {
-      const text = String(raw || "");
-      if (!text.trim()) return { ok: true, profile: "", post: "", url: "" };
-
-      const linked = embedPostFromLink(text.trim());
-      if (linked) return { ok: true, profile: "telegram", post: linked, url: "" };
-
-      const telegram = telegramFromCode(text);
-      if (telegram.ok) return { ok: true, profile: "telegram", post: telegram.post, url: "" };
-      if (telegram.inline) return { ok: false, error: EMBED_REJECTED };
-      if (telegram.scripts) {
-        if (!/<iframe\b/i.test(text)) return { ok: false, error: EMBED_REJECTED };
-      }
-
-      EMBED_IFRAME_RE.lastIndex = 0;
-      let frame;
-      while ((frame = EMBED_IFRAME_RE.exec(text))) {
-        const src = frameSrc(embedAttr(frame[1], EMBED_SRC_RE));
-        if (src) return { ok: true, profile: "iframe", post: "", url: src };
-      }
-
-      if (!/[<>]/.test(text.trim())) {
-        const src = frameSrc(text.trim().split(/\s+/)[0]);
-        if (src) {
-          const post = embedPostFromLink(src);
-          if (post) return { ok: true, profile: "telegram", post, url: "" };
-          return { ok: true, profile: "iframe", post: "", url: src };
-        }
-      }
-
-      return { ok: false, error: EMBED_REJECTED };
+    function embedDimension(value) {
+      const n = Number.parseInt(String(value == null ? "" : value).trim(), 10);
+      return Number.isFinite(n) && n > 0 && n <= 8192 ? n : 0;
     }
 
     function frameSrc(value) {
@@ -1598,11 +1547,258 @@
       if (lower.startsWith("javascript:") || lower.startsWith("data:") || lower.startsWith("vbscript:")) return "";
       try {
         const parsed = new URL(raw);
-        if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return "";
+        if (parsed.protocol !== "https:") return "";
         return parsed.hostname && parsed.hostname.includes(".") ? parsed.href : "";
       } catch (error) {
         return "";
       }
+    }
+
+    /* A provider watch link becomes that provider's official embed URL —
+       byte-identical to providerEmbedUrl() on the server. */
+    function providerEmbedUrl(raw) {
+      const value = String(raw == null ? "" : raw).trim();
+      if (!value || value.length > 2048) return "";
+      let url;
+      try {
+        url = new URL(value);
+      } catch (error) {
+        return "";
+      }
+      if (url.protocol !== "https:") return "";
+      const host = url.hostname.replace(/^(?:www\.|m\.|mobile\.)/i, "").toLowerCase();
+      const path = url.pathname;
+      if (host === "youtu.be") {
+        const id = path.slice(1).split("/")[0];
+        return /^[A-Za-z0-9_-]{6,20}$/.test(id) ? `https://www.youtube.com/embed/${id}` : "";
+      }
+      if (host === "youtube.com" || host === "youtube-nocookie.com") {
+        let id = "";
+        if (path === "/watch") id = url.searchParams.get("v") || "";
+        else if (/^\/(?:embed|shorts|live)\//.test(path)) id = path.split("/")[2] || "";
+        return /^[A-Za-z0-9_-]{6,20}$/.test(id) ? `https://www.youtube.com/embed/${id}` : "";
+      }
+      if (host === "vimeo.com" || host === "player.vimeo.com") {
+        const match = path.match(/\/(?:video\/)?(\d+)(?:$|\/|\?)/) || path.match(/\/(\d+)$/);
+        return match ? `https://player.vimeo.com/video/${match[1]}` : "";
+      }
+      if (host === "dai.ly") {
+        const id = path.slice(1).split("/")[0];
+        return /^[A-Za-z0-9]{5,12}$/.test(id) ? `https://www.dailymotion.com/embed/video/${id}` : "";
+      }
+      if (host === "dailymotion.com") {
+        const match = path.match(/^\/(?:embed\/)?video\/([A-Za-z0-9]{5,12})/);
+        return match ? `https://www.dailymotion.com/embed/video/${match[1]}` : "";
+      }
+      if (host === "streamable.com") {
+        const match = path.match(/^\/(?:e\/)?([A-Za-z0-9]{4,12})$/);
+        return match ? `https://streamable.com/e/${match[1]}` : "";
+      }
+      if (host === "x.com" || host === "twitter.com" || host === "platform.twitter.com") {
+        /* Both a status link and this conversion's own output parse the same —
+           the id can sit in the path or in the embed's query string. */
+        const match = path.match(/\/status(?:es)?\/(\d{5,25})/);
+        if (match) return `https://platform.twitter.com/embed/Tweet.html?id=${match[1]}`;
+        const embedId = /^\/embed\/Tweet\.html$/i.test(path) ? url.searchParams.get("id") : "";
+        return embedId && /^\d{5,25}$/.test(embedId)
+          ? `https://platform.twitter.com/embed/Tweet.html?id=${embedId}`
+          : "";
+      }
+      if (host === "eporner.com") {
+        const match = path.match(/(?:^|\/)video-([A-Za-z0-9]+)/i);
+        return match ? `https://www.eporner.com/embed/${match[1]}/` : "";
+      }
+      if (host === "iceporn.com") {
+        const match = path.match(/\/(?:video|embed)\/(\d+)/i);
+        return match ? `https://www.iceporn.com/embed/${match[1]}` : "";
+      }
+      if (host === "videopress.com" || host === "wordpress.com" || host === "videos.wordpress.com" || host === "video.wordpress.com") {
+        const match = path.match(/\/v\/([A-Za-z0-9]+)/i);
+        return match ? `https://videopress.com/embed/${match[1]}` : "";
+      }
+      if (host === "xvideos.com") {
+        const match = path.match(/\/video(\d+)|\/embedframe\/(\d+)/i);
+        return match ? `https://www.xvideos.com/embedframe/${match[1] || match[2]}` : "";
+      }
+      return "";
+    }
+
+    /* The widget spec of one <script> tag: https src + data-* only. */
+    function widgetScriptSpec(attributes) {
+      const attrs = {};
+      let src = "";
+      let count = 0;
+      for (const attribute of embedAllAttrs(attributes)) {
+        const name = attribute.name.toLowerCase();
+        if (!ALLOWED_SCRIPT_ATTR.test(name)) return { error: EMBED_WIDGET_ATTRS };
+        if (name === "src") {
+          src = frameSrc(attribute.value);
+          if (!src) return { error: EMBED_NOT_HTTPS };
+          continue;
+        }
+        if (name === "async" || name === "defer") continue;
+        count += 1;
+        if (count > 24) return { error: EMBED_WIDGET_PIECES };
+        /* Lower-cased keys so data-A and data-a are one attribute everywhere. */
+        attrs[name] = String(attribute.value == null ? "" : attribute.value).slice(0, 500);
+      }
+      if (!src) return { error: EMBED_INLINE_SCRIPT };
+      return { src, attrs };
+    }
+
+    /* The whole paste must be: optional <div id="…"> + one <script src>. */
+    function parseWidget(text) {
+      const whole = /^\s*(?:<div\b([^>]*)>\s*)?(<script\b[^>]*>[\s\S]*?<\/script\s*>|<script\b[^>]*?\/?>)\s*(?:<\/div\s*>)?\s*$/i.exec(text);
+      if (!whole) return embedRejected(EMBED_WIDGET_PIECES);
+      let container = "";
+      if (whole[1] != null) {
+        const divAttrs = embedAllAttrs(whole[1]);
+        if (divAttrs.length > 1) return embedRejected(EMBED_WIDGET_PIECES);
+        const idAttr = divAttrs.find((a) => a.name.toLowerCase() === "id");
+        if (!idAttr || !CONTAINER_ID_RE.test(idAttr.value || "")) return embedRejected(EMBED_WIDGET_PIECES);
+        container = idAttr.value;
+      }
+      EMBED_SCRIPT_RE.lastIndex = 0;
+      const match = EMBED_SCRIPT_RE.exec(whole[2]);
+      if (!match) {
+        EMBED_SCRIPT_OPEN_RE.lastIndex = 0;
+        const open = EMBED_SCRIPT_OPEN_RE.exec(whole[2]);
+        if (!open) return embedRejected(EMBED_WIDGET_PIECES);
+        const spec = widgetScriptSpec(open[1] || "");
+        if (spec.error) return embedRejected(spec.error);
+        return { ok: true, error: "", type: "script", post: "", url: spec.src, frame: null, widget: { attrs: spec.attrs, container } };
+      }
+      if (String(match[2] || "").trim()) return embedRejected(EMBED_INLINE_SCRIPT);
+      const spec = widgetScriptSpec(match[1] || "");
+      if (spec.error) return embedRejected(spec.error);
+      return { ok: true, error: "", type: "script", post: "", url: spec.src, frame: null, widget: { attrs: spec.attrs, container } };
+    }
+
+    /* The Telegram widget keeps its own accepted shape: telegram.org + a valid
+       data-telegram-post, nothing else. */
+    function telegramFromScripts(scripts) {
+      for (const script of scripts) {
+        const src = embedAttr(script.attributes, "src");
+        if (!src || !src.trim()) continue;
+        let parsed;
+        try {
+          parsed = new URL(src.trim());
+        } catch (error) {
+          continue;
+        }
+        if (parsed.hostname !== "telegram.org" || parsed.protocol !== "https:") continue;
+        /* Nothing beyond the allowed pieces: a body on the tag is inline
+           script code, refused like any other. */
+        if (String(script.body || "").trim()) return embedRejected(EMBED_INLINE_SCRIPT);
+        const post = telegramPostOf(embedAttr(script.attributes, "data-telegram-post"));
+        if (!post) return embedRejected(EMBED_WIDGET_PIECES);
+        return { ok: true, error: "", type: "telegram", post, url: "", frame: null, widget: null };
+      }
+      return null;
+    }
+
+    /* What a pasted text means — the panel's mirror of parseEmbedCode(). */
+    function parseEmbedCode(raw) {
+      const text = String(raw == null ? "" : raw).slice(0, 8000);
+      if (!text.trim()) return { ok: true, error: "", type: "", post: "", url: "", frame: null, widget: null };
+
+      const linked = embedPostFromLink(text.trim());
+      if (linked) return { ok: true, error: "", type: "telegram", post: linked, url: "", frame: null, widget: null };
+
+      const scripts = [];
+      EMBED_SCRIPT_RE.lastIndex = 0;
+      let match;
+      while ((match = EMBED_SCRIPT_RE.exec(text))) {
+        scripts.push({ attributes: match[1] || "", body: match[2] || "" });
+      }
+      if (!scripts.length) {
+        EMBED_SCRIPT_OPEN_RE.lastIndex = 0;
+        let open;
+        while ((open = EMBED_SCRIPT_OPEN_RE.exec(text))) scripts.push({ attributes: open[1] || "", body: "" });
+      }
+
+      if (scripts.length) {
+        const telegram = telegramFromScripts(scripts);
+        if (telegram) return telegram;
+        return parseWidget(text);
+      }
+
+      EMBED_IFRAME_RE.lastIndex = 0;
+      let frame;
+      while ((frame = EMBED_IFRAME_RE.exec(text))) {
+        const src = frameSrc(embedAttr(frame[1], "src"));
+        if (src) {
+          const width = embedDimension(embedAttr(frame[1], "width"));
+          const height = embedDimension(embedAttr(frame[1], "height"));
+          return {
+            ok: true, error: "", type: "iframe", post: "", url: src,
+            frame: width && height ? { width, height } : null, widget: null
+          };
+        }
+      }
+      if (/<iframe\b/i.test(text)) return embedRejected(EMBED_NOT_HTTPS);
+
+      if (!/[<>]/.test(text.trim())) {
+        const bare = text.trim().split(/\s+/)[0];
+        const provider = providerEmbedUrl(bare);
+        if (provider) return { ok: true, error: "", type: "iframe", post: "", url: provider, frame: null, widget: null };
+        const src = frameSrc(bare);
+        if (src) {
+          const post = embedPostFromLink(src);
+          if (post) return { ok: true, error: "", type: "telegram", post, url: "", frame: null, widget: null };
+          return { ok: true, error: "", type: "iframe", post: "", url: src, frame: null, widget: null };
+        }
+        const lower = bare.toLowerCase();
+        if (lower.startsWith("javascript:") || lower.startsWith("data:") || /^http:\/\//i.test(bare)) {
+          return embedRejected(EMBED_NOT_HTTPS);
+        }
+      }
+
+      return embedRejected(EMBED_REJECTED);
+    }
+
+    /* The host the "Detected" line names — never the whole address. */
+    function embedHostOf(value) {
+      try {
+        return new URL(String(value || "")).hostname.replace(/^www\./, "");
+      } catch (error) {
+        return "";
+      }
+    }
+
+    /* The snippet the edit box shows for a stored row: rebuilt from the inert
+       columns (mirrors embedCodeFor() on the server), never raw pasted HTML. */
+    function embedCodeForRow(video) {
+      if (!video) return "";
+      const type = String(video.embed_type || "").trim();
+      const post = String(video.embed_post || "").trim();
+      const url = String(video.embed_url || "").trim();
+      if (type === "telegram" && TELEGRAM_POST_RE.test(post)) return `https://t.me/${post}`;
+      if (type === "script" && url) {
+        let data = {};
+        try {
+          data = JSON.parse(video.embed_data || "{}") || {};
+        } catch (error) {
+          data = {};
+        }
+        const attrs = data.attrs && typeof data.attrs === "object" ? data.attrs : {};
+        const parts = [`src="${url.replace(/"/g, "&quot;")}"`];
+        for (const name of Object.keys(attrs).sort()) {
+          if (!WIDGET_ATTR_RE.test(name)) continue;
+          parts.push(`${name}="${String(attrs[name]).replace(/"/g, "&quot;")}"`);
+        }
+        /* NOTE: the closing tag is written with a backslash escape so it
+           cannot end this inline script element — never write the raw
+           closing sequence here. */
+        const script = `<script ${parts.join(" ")}><\/script>`;
+        return CONTAINER_ID_RE.test(String(data.container || ""))
+          ? `<div id="${data.container}">\n  ${script}\n</div>`
+          : script;
+      }
+      if (url) return url;
+      /* A legacy Telegram row without embed_type. */
+      const legacy = embedPostFromLink(url);
+      return legacy ? `https://t.me/${legacy}` : "";
     }
 
     const embedDetect = () => $("#embed-detect");
@@ -1633,35 +1829,26 @@
       const parsed = parseEmbedCode(raw);
       if (!parsed.ok) {
         setEmbedDetect(parsed.error || EMBED_REJECTED, "error");
-      } else if (parsed.profile === "telegram") {
-        setEmbedDetect(`Detected Telegram post: ${parsed.post}`, "ok");
+      } else if (parsed.type === "telegram") {
+        setEmbedDetect(`Telegram post: ${parsed.post}`, "ok");
+      } else if (parsed.type === "script") {
+        setEmbedDetect(`Script widget: ${embedHostOf(parsed.url) || parsed.url}`, "ok");
+      } else if (parsed.type === "iframe") {
+        setEmbedDetect(`Iframe: ${embedHostOf(parsed.url) || parsed.url}`, "ok");
       } else {
-        setEmbedDetect(`Detected iframe: ${parsed.url}`, "ok");
+        clearEmbedDetect();
       }
       updateDurationHint();
     }
 
-    /* Only one source per video. The same rule is enforced by the server.
-       An embed LINK that is a Telegram post (t.me/name/123) and an embed CODE
-       for that same post describe one source, so they are not a conflict — the
-       server turns both into the same record. Anything else is. */
+    /* Only one source per video. The same rule is enforced by the server:
+       a video URL and an embed together are a conflict, whatever the embed
+       looks like. */
     function embedSourceConflict() {
       const video = $("#f-video").value.trim();
-      const link = $("#f-embed").value.trim();
       const code = $("#f-embed-code").value.trim();
-      if (video && (link || code)) {
-        return "Use either a video URL, an embed link or an embed code, not more than one.";
-      }
-      if (link && code) {
-        const parsedCode = parseEmbedCode(code);
-        const parsedLink = parseEmbedCode(link);
-        const samePost =
-          parsedCode.ok &&
-          parsedLink.ok &&
-          parsedCode.profile === "telegram" &&
-          parsedLink.profile === "telegram" &&
-          parsedCode.post === parsedLink.post;
-        if (!samePost) return "Use either an embed link or an embed code, not both.";
+      if (video && code) {
+        return "Use either a video URL or an embed, not more than one.";
       }
       return "";
     }
@@ -2012,7 +2199,8 @@
         let url = "";
         let source = "auto";
         if (video.embed_url) {
-          url = await withTimeout(officialEmbedThumbnail(video.embed_url), 15000);
+          const official = await withTimeout(officialEmbedThumbnail(video.embed_url), 15000);
+          url = official.url;
           source = "embed";
         } else if (video.video_url) {
           const made = await withTimeout(
@@ -2276,7 +2464,8 @@
       try {
         const data = await uploadVideoFile(file);
         $("#f-video").value = data.url;
-        $("#f-embed").value = "";
+        $("#f-embed-code").value = "";
+        updateEmbedDetect();
         uploadedVideoFile = file;
         hint.textContent = `Uploaded to R2 (${(data.size / 1048576).toFixed(1)} MB).`;
 
@@ -2686,7 +2875,6 @@
       }
     });
 
-    $("#f-embed").addEventListener("input", updateDurationHint);
     $("#f-embed-code").addEventListener("input", updateEmbedDetect);
     /* Pasting is the usual way this field is filled, so the line updates
        before the input event has even settled. */
@@ -2696,12 +2884,6 @@
         const conflict = embedSourceConflict();
         if (conflict) toast(conflict, true);
       }, 0);
-    });
-    $("#f-embed").addEventListener("blur", () => {
-      routeEmbedLinkInput();
-      const normalized = toEmbedUrl($("#f-embed").value);
-      if (normalized && normalized !== $("#f-embed").value) $("#f-embed").value = normalized;
-      updateDurationHint();
     });
     $("#f-video").addEventListener("blur", detectFormVideoDuration);
 
@@ -2755,10 +2937,22 @@
         }
 
         /* A link-added video with no picture would otherwise show only the
-           logo. Try to make a real, saved thumbnail before writing the row. */
+           logo. Try to make a real, saved thumbnail before writing the row.
+
+           A NEW row has no id yet, so this first try reads the frame from the
+           pasted host DIRECTLY — which only works when that host sends
+           Access-Control-Allow-Origin, because the browser will not hand
+           canvas pixels from a cross-origin video otherwise. When it does not
+           (or the host is unreachable/hotlink-blocked), the row is saved first
+           and the capture is retried below through
+           /api/thumbnail-source?videoId=…, which streams the file through this
+           site's own origin — the fallback that works for any host the server
+           can fetch. Either way the admin ends with a picture or the clear
+           instruction to upload one — never silence. */
+        let thumbError = null;
+        const videoUrl = $("#f-video").value.trim();
+        const embedPaste = $("#f-embed-code").value.trim();
         if (!$("#f-thumb").value.trim()) {
-          const videoUrl = $("#f-video").value.trim();
-          const embedUrl = $("#f-embed").value.trim();
           if (videoUrl) {
             $("#upload-hint").textContent = "Taking a frame…";
             $("#upload-hint").classList.remove("is-alert");
@@ -2770,17 +2964,31 @@
               refreshThumbPreview();
               clearThumbAlert("A frame was taken from the video and stored in R2.");
             } catch (error) {
+              thumbError = error;
               refreshThumbPreview();
               showThumbBlocked(error.message);
             }
-          } else if (embedUrl) {
-            const official = await officialEmbedThumbnail(embedUrl);
+          } else if (embedPaste) {
+            /* YouTube, Vimeo and Dailymotion publish an official poster (and
+               Vimeo/Dailymotion their real length) — fetched here, saved onto
+               the row, so the public site never re-asks. Any other embed has
+               none: the admin is asked to upload a picture and type the
+               duration, exactly as before. */
+            const parsedEmbed = parseEmbedCode(embedPaste);
+            const official =
+              parsedEmbed.ok && parsedEmbed.type === "iframe"
+                ? await officialEmbedThumbnail(parsedEmbed.url)
+                : { url: "", duration: 0 };
             refreshThumbPreview();
-            if (official) {
-              $("#f-thumb").value = official;
+            if (official.url) {
+              $("#f-thumb").value = official.url;
               state.thumbSource = "embed";
               refreshThumbPreview();
               clearThumbAlert("Using the host's official thumbnail.");
+              if (official.duration && !durationToSeconds($("#f-duration").value)) {
+                $("#f-duration").value = secondsToLabel(official.duration);
+                updateDurationHint();
+              }
             } else {
               showThumbBlocked("This host has no official thumbnail. Please upload one.");
             }
@@ -2793,7 +3001,7 @@
           return;
         }
 
-        /* Only one source, and a pasted code must be understood. Both are
+        /* Only one source, and a pasted embed must be understood. Both are
            checked again on the server; nothing invalid leaves the panel. */
         const conflict = embedSourceConflict();
         if (conflict) {
@@ -2810,19 +3018,53 @@
           }
         }
 
-        /* If no picture could be made, the last thing the admin sees is the
-           clear instruction to upload one (the list row also carries the
-           "Needs thumbnail" label and an Upload button). */
-        const stillNeedsThumb = !body.thumbnail_url;
         const before = state.editingId
           ? state.videos.find((item) => String(item.id) === String(state.editingId))
           : null;
         let saved = null;
         if (state.editingId) {
           saved = await api(`/api/videos/${state.editingId}`, { method: "PUT", body });
-          toast(stillNeedsThumb ? `Video updated — ${THUMB_BLOCKED}` : "Video updated", stillNeedsThumb);
         } else {
           saved = await api("/api/videos", { method: "POST", body });
+        }
+
+        /* THE PROXIED SECOND TRY. A brand-new row only NOW has an id, so the
+           capture can finally be routed through /api/thumbnail-source and
+           streamed same-origin — the fallback for hosts whose own CORS headers
+           would taint the canvas. Editing rows already use that route on the
+           first try, so they never reach this block. */
+        const savedRow = saved && saved.video;
+        if (!state.editingId && thumbError && savedRow && videoUrl && needsThumbnail(savedRow)) {
+          $("#upload-hint").textContent = "Trying through the site's own proxy…";
+          $("#upload-hint").classList.remove("is-alert");
+          try {
+            const moment = Number($("#f-moment").value) || 1;
+            const made = await makeAutoThumbnail(videoUrl, moment, 15000, savedRow.id);
+            $("#f-thumb").value = made.url;
+            body.thumbnail_url = made.url;
+            state.thumbSource = "auto";
+            refreshThumbPreview();
+            clearThumbAlert("A frame was taken from the video and stored in R2.");
+            const result = await api(`/api/videos/${savedRow.id}`, {
+              method: "PATCH",
+              body: { thumbnail_url: made.url, thumb_source: "auto" }
+            });
+            Object.assign(savedRow, result.video || { thumbnail_url: made.url, thumb_source: "auto" });
+            thumbError = null;
+          } catch (error) {
+            thumbError = error;
+            showThumbBlocked(error.message);
+            refreshThumbPreview();
+          }
+        }
+
+        /* If no picture could be made, the last thing the admin sees is the
+           clear instruction to upload one (the list row also carries the
+           "Needs thumbnail" label and an Upload button). */
+        const stillNeedsThumb = !body.thumbnail_url;
+        if (state.editingId) {
+          toast(stillNeedsThumb ? `Video updated — ${THUMB_BLOCKED}` : "Video updated", stillNeedsThumb);
+        } else {
           toast(stillNeedsThumb ? `Video added — ${THUMB_BLOCKED}` : "Video added", stillNeedsThumb);
         }
 

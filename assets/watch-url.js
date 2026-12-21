@@ -120,3 +120,119 @@ export function watchPathFor(id, title, slug) {
 export function watchUrlFor(id, title, slug, origin = window.location.origin) {
   return `${origin}${watchPathFor(id, title, slug)}`;
 }
+
+/* ============================================================================
+   Embed frames — how a stored embed becomes markup on the watch page.
+   ----------------------------------------------------------------------------
+   Every value here comes from the row's own columns (`embed_type`,
+   `embed_url`, `embed_post`, `embed_data`), which the server filled from the
+   parser's inert output. Nothing ever executes the pasted markup.
+
+   Two sandbox profiles, and NEITHER includes allow-top-navigation:
+
+   - PROVIDER_IFRAME_SANDBOX for a real provider's player (YouTube, Vimeo,
+     Telegram posts, any iframe src): same-origin is allowed so the player can
+     use its own storage and fullscreen APIs, but it can never move the top
+     page anywhere.
+
+   - WIDGET_IFRAME_SANDBOX for a third-party script widget, rebuilt inside a
+     srcdoc frame: deliberately WITHOUT allow-same-origin, so the widget runs
+     in an opaque origin and can never read this site's cookies, localStorage
+     or the admin session. It may only run scripts, open popups, present and
+     submit its own forms.
+   ========================================================================== */
+
+export const PROVIDER_IFRAME_SANDBOX =
+  "allow-scripts allow-same-origin allow-presentation allow-popups allow-forms";
+export const WIDGET_IFRAME_SANDBOX =
+  "allow-scripts allow-popups allow-presentation allow-forms";
+
+const WIDGET_ATTR_RE = /^data-[a-z0-9-]{1,40}$/i;
+const CONTAINER_ID_RE = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/;
+
+/** The parsed `embed_data` JSON of a row, or null. Never trusts the column. */
+export function embedDataOf(row) {
+  const raw = String((row && row.embed_data) || "").trim();
+  if (!raw || raw.length > 4000) return null;
+  try {
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : null;
+  } catch (error) {
+    return null;
+  }
+}
+
+/**
+ * The aspect ratio the player box reserves, so nothing jumps while an embed
+ * loads: the iframe's saved integer size when it has one, the row's saved
+ * orientation next, and 16:9 by default.
+ */
+export function embedRatio(row) {
+  const data = embedDataOf(row);
+  const width = data && Number(data.width) > 0 ? Number(data.width) : 0;
+  const height = data && Number(data.height) > 0 ? Number(data.height) : 0;
+  if (width && height) return `${width} / ${height}`;
+  if (row && String(row.orientation || "") === "vertical") return "9 / 16";
+  return "16 / 9";
+}
+
+/**
+ * The validated widget spec of a script embed: its https loader, its data-*
+ * attributes, its container id. Returns null for anything else, so a bad row
+ * renders as "cannot be shown here" instead of guessing.
+ */
+export function widgetSpecOf(row) {
+  if (!row || String(row.embed_type || "").trim() !== "script") return null;
+  const src = String(row.embed_url || "").trim();
+  let parsed;
+  try {
+    parsed = new URL(src);
+  } catch (error) {
+    return null;
+  }
+  if (parsed.protocol !== "https:" || !parsed.hostname.includes(".")) return null;
+  const data = embedDataOf(row) || {};
+  const attrs = {};
+  const rawAttrs = data.attrs && typeof data.attrs === "object" ? data.attrs : {};
+  let count = 0;
+  for (const name of Object.keys(rawAttrs)) {
+    if (!WIDGET_ATTR_RE.test(name) || count >= 24) continue;
+    attrs[name] = String(rawAttrs[name] == null ? "" : rawAttrs[name]).slice(0, 500);
+    count += 1;
+  }
+  const container = CONTAINER_ID_RE.test(String(data.container || "")) ? String(data.container) : "";
+  return { src: parsed.href.slice(0, 2048), attrs, container };
+}
+
+function escapeAttr(value) {
+  return String(value)
+    .replace(/&/g, "&amp;")
+    .replace(/"/g, "&quot;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+}
+
+/**
+ * The srcdoc document of a widget frame: the stored loader and attributes,
+ * rebuilt here — inside the widget sandbox, so the only things that run are
+ * the script we named, from the https host we kept.
+ */
+export function widgetSrcdoc(spec) {
+  if (!spec || !spec.src) return "";
+  const parts = [`src="${escapeAttr(spec.src)}"`];
+  for (const name of Object.keys(spec.attrs).sort()) {
+    if (!WIDGET_ATTR_RE.test(name)) continue;
+    parts.push(`${name}="${escapeAttr(spec.attrs[name])}"`);
+  }
+  const script = `<script ${parts.join(" ")}></script>`;
+  const body = spec.container
+    ? `<div id="${escapeAttr(spec.container)}" style="width:100%">${script}</div>`
+    : script;
+  return (
+    "<!doctype html><html><head><meta charset=\"utf-8\">" +
+    "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">" +
+    "</head><body style=\"margin:0;background:transparent\">" +
+    body +
+    "</body></html>"
+  );
+}
