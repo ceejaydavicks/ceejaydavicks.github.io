@@ -5,12 +5,12 @@
    /api/media/… path for files uploaded to R2.
    ========================================================================== */
 
-import { boolInt, cleanText, safeAssetUrl, safeHttpUrl } from "./http.js";
+import { boolInt, cleanText, safeAssetUrl } from "./http.js";
 import {
   cleanEmbedType,
   EMBED_REJECTED,
-  embedPostOf,
-  embedTypeOf,
+  embedCodeFor,
+  embedDataFor,
   parseEmbedCode
 } from "./embed-code.js";
 
@@ -110,13 +110,12 @@ export function rowToInput(row) {
     thumbnail_url: row.thumbnail_url,
     video_url: row.video_url,
     embed_url: row.embed_url,
-    /* A pasted Telegram widget lives in its own two columns, not in embed_url.
-       Handing the post back as the "embed code" of the row is what lets an
-       edit keep the widget without ever re-reading (or re-storing) markup. */
-    embed_code:
-      embedTypeOf(row) === "telegram"
-        ? `https://t.me/${embedPostOf(row)}`
-        : row.embed_url || "",
+    /* A pasted widget lives in its own columns, not in embed_url. The code
+       handed back is REBUILT from those inert columns (a t.me link, the iframe
+       address, or a fresh widget tag) — never the original markup — so an edit
+       round-trips through the same parser to the same stored values. */
+    embed_code: embedCodeFor(row),
+    embed_data: String(row.embed_data || ""),
     duration: row.duration,
     duration_seconds: row.duration_seconds,
     views: row.views,
@@ -167,6 +166,7 @@ export function validateVideoInput(body = {}, { requireSource = false } = {}) {
   let embedType = "";
   let embedPost = "";
   let embed = "";
+  let embedData = "";
 
   if (rawCode) {
     const code = parseEmbedCode(rawCode);
@@ -174,30 +174,40 @@ export function validateVideoInput(body = {}, { requireSource = false } = {}) {
     if (code.type === "telegram") {
       embedType = "telegram";
       embedPost = code.post;
-    } else {
+    } else if (code.type === "script") {
+      /* A third-party widget: only its https loader, its data-* attributes and
+         its container id survive — never the pasted markup. */
+      embedType = "script";
+      embed = code.url;
+      embedData = embedDataFor(code);
+    } else if (code.type === "iframe") {
       embedType = "iframe";
       embed = code.url;
+      embedData = embedDataFor(code);
     }
   }
 
   if (rawEmbed) {
     /* A Telegram post link is not an iframe: it becomes the same Telegram
        record a pasted widget code makes. The same post written both ways is
-       ONE source, never a conflict. */
+       ONE source, never a conflict. A provider watch link becomes that
+       provider's official embed URL — the parser owns that conversion. */
     const link = parseEmbedCode(rawEmbed);
     if (link.ok && link.type === "telegram") {
       embedType = "telegram";
       embedPost = link.post;
       embed = "";
+      embedData = "";
     } else {
       if (embedPost) {
         return { error: SOURCE_CONFLICT };
       }
-      embed = safeHttpUrl(rawEmbed);
-      if (!embed) {
-        return { error: "Embed link must be a valid http(s) link." };
+      if (!link.ok) {
+        return { error: link.error || "Embed link must be a valid https link." };
       }
-      embedType = "iframe";
+      embed = link.url;
+      embedType = link.type === "script" ? "script" : "iframe";
+      embedData = embedDataFor(link);
     }
   }
 
@@ -236,6 +246,7 @@ export function validateVideoInput(body = {}, { requireSource = false } = {}) {
       embed_url: embed,
       embed_type: embedPost ? "telegram" : embedType,
       embed_post: embedPost,
+      embed_data: embedData,
       duration: durationLabel,
       duration_seconds: durationSeconds,
       views: cleanText(body.views, 32),

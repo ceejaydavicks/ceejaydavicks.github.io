@@ -18,8 +18,9 @@ CREATE TABLE IF NOT EXISTS videos (
   -- A pasted embed code is NEVER stored. A Telegram post widget is kept as its
   -- type plus the post reference ("channel/123"); the watch page builds the
   -- widget itself. Both stay empty for an ordinary embed link.
-  embed_type TEXT NOT NULL DEFAULT '',          -- '' | 'telegram' | 'iframe'
+  embed_type TEXT NOT NULL DEFAULT '',          -- '' | 'telegram' | 'iframe' | 'script'
   embed_post TEXT NOT NULL DEFAULT '',          -- 'channel/123' for a Telegram post
+  embed_data TEXT NOT NULL DEFAULT '',          -- JSON extras (iframe size, widget spec), never markup
   duration TEXT NOT NULL DEFAULT '',           -- display label, e.g. "12:48"
   duration_seconds INTEGER NOT NULL DEFAULT 0,  -- 0 = unknown; < 60 means a Short
   "views" TEXT NOT NULL DEFAULT '',

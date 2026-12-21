@@ -62,6 +62,21 @@ export async function onRequestGet({ request, env }) {
   }
 
   const upstreamHeaders = { accept: "video/*,*/*;q=0.8", "cache-control": "no-cache" };
+  /* Hotlink protection is what blocks a server-side fetch as well as a
+     browser one: exactly the blogs that obfuscate their .mp4 links check the
+     Referer against the source site and the User-Agent for "browser". The
+     Worker's own media proxy learned this the hard way (see proxyExternalMedia
+     in worker/worker.js) — without these two headers a host that the visitor
+     can play happily answers this route 403. */
+  upstreamHeaders["user-agent"] =
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36";
+  try {
+    const pageHost = String(video.source_url || "").match(/^https?:\/\/([^/]+)/i);
+    const refererSite = (pageHost && pageHost[1]) || target.hostname;
+    upstreamHeaders.referer = `https://${refererSite}/`;
+  } catch (error) {
+    upstreamHeaders.referer = `https://${target.hostname}/`;
+  }
   const range = request.headers.get("range");
   if (range) upstreamHeaders.range = range;
 

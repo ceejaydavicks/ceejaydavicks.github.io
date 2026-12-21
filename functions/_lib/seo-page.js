@@ -152,7 +152,10 @@ function playerSourceJson(row) {
     video_url: String(row.video_url || ""),
     embed_url: String(row.embed_url || ""),
     embed_type: String(row.embed_type || ""),
-    embed_post: String(row.embed_post || "")
+    embed_post: String(row.embed_post || ""),
+    /* The widget/iframe extras as JSON text. The frame is rebuilt from these
+       stored values alone; the pasted markup is long gone. */
+    embed_data: String(row.embed_data || "")
   };
   if (!payload.video_url && !payload.embed_url) return "";
   const json = JSON.stringify(payload).replace(/</g, "\\u003c");

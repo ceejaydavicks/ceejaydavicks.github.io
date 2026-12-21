@@ -166,8 +166,9 @@ function botCreatedAt(value) {
 }
 
 /* ---- embed thumbnails ---------------------------------------------------
-   YouTube and Vimeo publish a thumbnail of their own; every other embed gets
-   the dark placeholder with the logo, so a card is never an empty black box. */
+   YouTube, Vimeo and Dailymotion publish a thumbnail of their own (and Vimeo
+   and Dailymotion publish the length); every other embed gets the dark
+   placeholder with the logo, so a card is never an empty black box. */
 
 export function youtubeThumbnail(url) {
   try {
@@ -199,33 +200,71 @@ export function vimeoId(url) {
   }
 }
 
-/* The thumbnail of an embed link, or the placeholder when the provider has
-   none. Vimeo is asked through its public oEmbed endpoint; when that is not
-   reachable the direct thumbnail pattern is used. */
-export async function embedThumbnail(url) {
-  const youtube = youtubeThumbnail(url);
-  if (youtube) return youtube;
+export function dailymotionId(url) {
+  try {
+    const parsed = new URL(url);
+    const host = parsed.hostname.replace(/^www\./, "");
+    if (host !== "dailymotion.com" && host !== "dai.ly") return "";
+    const match = parsed.pathname.match(/\/(?:embed\/)?video\/([A-Za-z0-9]{5,12})/) ||
+      (host === "dai.ly" ? parsed.pathname.match(/^\/([A-Za-z0-9]{5,12})$/) : null);
+    return match ? match[1] : "";
+  } catch (error) {
+    return "";
+  }
+}
 
-  const id = vimeoId(url);
-  if (id) {
+/* oEmbed answers for Vimeo and Dailymotion: the official poster AND the real
+   length when the provider publishes one. One fetch, saved at admin-save time
+   onto the row — the public site never re-asks. */
+async function oEmbedMeta(url) {
+  const endpoints = [
+    `https://vimeo.com/api/oembed.json?url=${encodeURIComponent(url)}`,
+    `https://www.dailymotion.com/services/oembed?url=${encodeURIComponent(url)}&format=json`
+  ];
+  for (const endpoint of endpoints) {
     try {
-      const response = await fetch(
-        `https://vimeo.com/api/oembed.json?url=${encodeURIComponent(url)}`,
-        { signal: AbortSignal.timeout(4000) }
-      );
-      if (response.ok) {
-        const payload = await response.json();
-        const thumb = safeHttpUrl(payload && payload.thumbnail_url);
-        if (thumb) return thumb;
-      }
+      const response = await fetch(endpoint, { signal: AbortSignal.timeout(4000) });
+      if (!response.ok) continue;
+      const payload = await response.json();
+      const thumb = safeHttpUrl(payload && payload.thumbnail_url);
+      const seconds = Math.round(Number(payload && payload.duration)) || 0;
+      if (thumb || seconds) return { thumbnail: thumb, durationSeconds: seconds };
     } catch (error) {
-      /* The network is not available — the pattern below is the fallback. */
+      /* The network is not available — the caller has a pattern fallback. */
     }
-    return `https://thumbnail.vimeocdn.com/video/${id}_640.jpg`;
+  }
+  return { thumbnail: "", durationSeconds: 0 };
+}
+
+/* Everything the admin may save when an embed is pasted: the provider's own
+   thumbnail and, when the provider publishes one, the real length. YouTube
+   publishes no duration without an API key, so it is 0 there and the admin is
+   asked to type it. */
+export async function embedMeta(url) {
+  const youtube = youtubeThumbnail(url);
+  if (youtube) return { thumbnail: youtube, durationSeconds: 0 };
+
+  const vimeo = vimeoId(url);
+  const dailymotion = dailymotionId(url);
+  if (vimeo || dailymotion) {
+    const meta = await oEmbedMeta(url);
+    if (meta.thumbnail) return meta;
+    if (vimeo) {
+      return {
+        thumbnail: `https://thumbnail.vimeocdn.com/video/${vimeo}_640.jpg`,
+        durationSeconds: meta.durationSeconds
+      };
+    }
+    return { thumbnail: "", durationSeconds: meta.durationSeconds };
   }
 
   /* Unknown hosts have no official thumbnail. Return an empty value so the
      row is marked as needing a picture (the admin asks for an upload and the
      public site shows the placeholder) instead of silently saving a logo. */
-  return "";
+  return { thumbnail: "", durationSeconds: 0 };
+}
+
+/* The thumbnail of an embed link, or "" when the provider has none. */
+export async function embedThumbnail(url) {
+  return (await embedMeta(url)).thumbnail;
 }
