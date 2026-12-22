@@ -761,6 +761,31 @@
                 <button class="btn btn--ghost btn--small" type="button" id="native-clear" data-ad-clear="nativeBanner">Clear</button>
               </div>
             </div>
+
+            <!-- Smart direct link: one https address, opened invisibly in a new
+                 tab on a visitor's first video tap. No network is hardcoded
+                 anywhere -- the site only ever opens what is saved here. -->
+            <div class="ad-card" id="smart-direct-card">
+              <div class="ad-card__head">
+                <h3>Smart direct link</h3>
+                <label class="switch">
+                  <input type="checkbox" id="smart-direct-enabled">
+                  <span>Enabled</span>
+                </label>
+              </div>
+              <label for="smart-direct-url">Smart direct link</label>
+              <input id="smart-direct-url" type="url" maxlength="2000" placeholder="https://...">
+              <p class="hint">Opens in a new tab on the first tap on a video card or the play button &mdash; invisible, no banner or overlay. Only <code>https://</code> links are accepted. If a Popunder code is also active, visitors may see two pop-ups.</p>
+              <div class="field" style="margin-top:0.65rem">
+                <label for="smart-direct-minutes">Minimum minutes between pop-ups (0 = once per page only)</label>
+                <input id="smart-direct-minutes" type="number" min="0" max="525600" step="1" value="0">
+              </div>
+              <p class="ad-status" id="smart-direct-status" data-ad-status>Nothing set, feature is off</p>
+              <div class="ad-actions">
+                <button class="btn btn--small" type="button" id="smart-direct-save">Save</button>
+                <button class="btn btn-ghost btn--small" type="button" id="smart-direct-clear">Clear</button>
+              </div>
+            </div>
           </div>
 
           <button class="btn" type="submit" id="save-settings">Save settings</button>
@@ -2618,6 +2643,7 @@
       $("#site-description").value = settings.siteDescription || "";
       renderCategoryDescriptionFields();
       fillAds(settings.ads);
+      fillSmartLink(settings.smartLink);
       $("#brand-name").textContent = settings.siteName || "Admin";
       document.title = `${settings.siteName || "Admin"} · Admin`;
     }
@@ -2736,6 +2762,82 @@
       document.querySelector(`[data-ad-save="${slot}"]`)?.addEventListener("click", () => saveAdSlot(slot));
       document.querySelector(`[data-ad-clear="${slot}"]`)?.addEventListener("click", () => saveAdSlot(slot, { clear: true }));
     });
+
+    /* ---------------------------------------------------------------- */
+    /* smart direct link                                                */
+    /* ---------------------------------------------------------------- */
+    /* The status line names what the SERVER stored: "Active: <url>" while the
+       feature is on, "Nothing set, feature is off" otherwise. */
+    function smartLinkStatus(link) {
+      return link && link.enabled && link.url
+        ? `Active: ${link.url}`
+        : "Nothing set, feature is off";
+    }
+
+    function fillSmartLink(link) {
+      const data = link && typeof link === "object" ? link : {};
+      const status = $("#smart-direct-status");
+      const box = $("#smart-direct-url");
+      const toggle = $("#smart-direct-enabled");
+      const minutes = $("#smart-direct-minutes");
+      if (status) {
+        status.textContent = smartLinkStatus(data);
+        status.classList.toggle("is-ok", Boolean(data.enabled && data.url));
+        status.classList.remove("is-error");
+      }
+      if (toggle) toggle.checked = Boolean(data.enabled);
+      /* A saved address is shown back as plain input text (never markup), so
+         it can be changed at any time. */
+      if (box && !box.dataset.dirty) box.value = typeof data.url === "string" ? data.url : "";
+      if (minutes && !minutes.dataset.dirty) {
+        minutes.value = Number(data.minutes) > 0 ? String(Math.trunc(Number(data.minutes))) : "0";
+      }
+    }
+
+    async function saveSmartLink({ clear = false } = {}) {
+      const status = $("#smart-direct-status");
+      const box = $("#smart-direct-url");
+      const toggle = $("#smart-direct-enabled");
+      const minutes = $("#smart-direct-minutes");
+      const button = clear ? $("#smart-direct-clear") : $("#smart-direct-save");
+      if (status) {
+        status.classList.remove("is-ok", "is-error");
+        status.textContent = clear ? "Clearing…" : "Saving…";
+      }
+      if (button) button.disabled = true;
+      const body = {
+        smartLinkUrl: clear ? "" : (box ? box.value.trim() : ""),
+        smartLinkEnabled: clear ? false : Boolean(toggle && toggle.checked),
+        smartLinkMinutes: clear ? 0 : Number(minutes && minutes.value) || 0
+      };
+      try {
+        const data = await api("/api/settings", { method: "PUT", body });
+        state.settings = data.settings || state.settings;
+        if (box) box.dataset.dirty = "";
+        if (minutes) minutes.dataset.dirty = "";
+        fillSmartLink(state.settings && state.settings.smartLink);
+        toast(clear ? "Smart direct link cleared" : "Smart direct link saved");
+      } catch (error) {
+        if (status) {
+          status.textContent = error.message || "Could not save the Smart direct link.";
+          status.classList.add("is-error");
+          status.classList.remove("is-ok");
+        }
+        /* Nothing was stored, so the switch must not claim otherwise. */
+        const stored = (state.settings && state.settings.smartLink) || {};
+        if (toggle) toggle.checked = Boolean(stored.enabled);
+        if (error.message !== "Unauthorized") toast(error.message, true);
+      } finally {
+        if (button) button.disabled = false;
+      }
+    }
+
+    ["#smart-direct-url", "#smart-direct-minutes"].forEach((selector) => {
+      const box = $(selector);
+      if (box) box.addEventListener("input", () => { box.dataset.dirty = "1"; });
+    });
+    $("#smart-direct-save")?.addEventListener("click", () => saveSmartLink());
+    $("#smart-direct-clear")?.addEventListener("click", () => saveSmartLink({ clear: true }));
 
     /* ---------------------------------------------------------------- */
     /* events                                                           */

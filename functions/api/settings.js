@@ -3,8 +3,8 @@
    PUT /api/settings – admin update (session required)
 
    The public payload is exactly `{ settings: publicSettings(...) }`: site name,
-   Telegram link, the Live chat link and the three ad placements. Nothing else
-   from the admin panel is ever returned here.
+   Telegram link, the Live chat link, the Smart direct link and the three ad
+   placements. Nothing else from the admin panel is ever returned here.
 
    The page descriptions (the home page introduction and one optional
    introduction per category) are edited in the same panel and saved through
@@ -106,6 +106,59 @@ function urlField(body, field, label, { httpsOnly = false } = {}) {
     return { error: `${label} must be an https:// URL.` };
   }
   return { value: url };
+}
+
+/* ---- smart direct link -------------------------------------------------
+   One https address, opened on the first video tap on the public site.
+   Nothing about any ad network is hardcoded here: the field stores whatever
+   address the admin saves and nothing is published while it is empty or
+   disabled. https only (http, javascript:, data: and anything unparsable are
+   refused with a clear message), 2000 characters maximum, and the minutes
+   value is a whole number of minutes. Exported for the tests. */
+export function smartLinkPatch(body) {
+  const patch = {};
+  let hasUrl = false;
+  let url = "";
+
+  if ("smartLinkUrl" in body) {
+    hasUrl = true;
+    const raw = typeof body.smartLinkUrl === "string" ? body.smartLinkUrl.trim() : "";
+    if (raw) {
+      if (raw.length > 2000) {
+        return { error: "The Smart direct link must be 2000 characters or fewer." };
+      }
+      const parsed = safeHttpUrl(raw, 2000);
+      if (!parsed) {
+        return {
+          error: "The Smart direct link must be a valid https:// URL. http://, javascript: and data: links are refused."
+        };
+      }
+      if (!/^https:\/\//i.test(parsed)) {
+        return { error: "The Smart direct link must be an https:// URL. http:// links are refused." };
+      }
+      url = parsed;
+    }
+    patch.smartDirectUrl = url;
+  }
+
+  if ("smartLinkMinutes" in body) {
+    const minutes = Number(body.smartLinkMinutes);
+    if (!Number.isInteger(minutes) || minutes < 0 || minutes > 525600) {
+      return { error: "Minimum minutes must be a whole number between 0 and 525600." };
+    }
+    patch.smartDirectMinutes = String(minutes);
+  }
+
+  if ("smartLinkEnabled" in body) {
+    const enabled = body.smartLinkEnabled === true || body.smartLinkEnabled === "true" || body.smartLinkEnabled === 1;
+    patch.smartDirectEnabled = enabled ? "1" : "0";
+  }
+
+  /* An empty address saves as "nothing set" — the feature is switched off with
+     it, so an enabled link can never point at nothing. */
+  if (hasUrl && !url) patch.smartDirectEnabled = "0";
+
+  return { patch };
 }
 
 /* Reads one ad placement from the request body. `raw` is the pasted snippet;
@@ -214,6 +267,10 @@ export async function onRequestPut({ request, env }) {
       return fail("Too many category descriptions in one save.", 422);
     }
   }
+
+  const smartLink = smartLinkPatch(body);
+  if (smartLink.error) return fail(smartLink.error, 422);
+  if (smartLink.patch) Object.assign(patch, smartLink.patch);
 
   const ads = {};
   const placements = [
