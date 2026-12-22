@@ -3208,8 +3208,14 @@
             siteDescription: $("#site-description").value.trim(),
             categoryDescriptions: collectCategoryDescriptions(),
             /* The Live chat link and the three ad placements have their own
-               Save/Clear buttons, so this one never overwrites them. */
-            camGirlsUrl: $("#cam-girls-url").value.trim()
+               Save/Clear buttons, so this one never overwrites them. The
+               Smart direct link rides along, so the big Save button saves
+               everything the panel shows (its own Save/Clear buttons keep
+               working too). */
+            camGirlsUrl: $("#cam-girls-url").value.trim(),
+            smartLinkUrl: $("#smart-direct-url") ? $("#smart-direct-url").value.trim() : "",
+            smartLinkEnabled: $("#smart-direct-enabled") ? Boolean($("#smart-direct-enabled").checked) : false,
+            smartLinkMinutes: $("#smart-direct-minutes") ? Number($("#smart-direct-minutes").value) || 0 : 0
           }
         });
         state.settings = data.settings;

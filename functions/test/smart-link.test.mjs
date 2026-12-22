@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { publicSettings, readSettings, writeSettings } from "../_lib/db.js";
 import { onRequestPut, smartLinkPatch } from "../api/settings.js";
 
@@ -140,6 +141,27 @@ test("the three keys round-trip through the settings store", async () => {
   /* The legacy raw-HTML keys are NOT used — they are deleted on ad saves. */
   assert.equal(rows.some((row) => row.key === "ad_smartlink_url"), false);
   assert.equal(rows.some((row) => row.key === "smart_direct_url"), true);
+});
+
+/* ---- the admin panel ----------------------------------------------------- */
+
+test("the big Save settings button also saves the Smart direct link", () => {
+  /* The live-site failure this pins: the panel LOOKS saved (the fields hold
+     what was typed) while the server never received it. The main settings
+     form must send the smart-link fields, so the obvious button saves the
+     whole panel — and the status line always shows the SERVER's state. */
+  const adminHtml = readFileSync(new URL("../../admin/index.html", import.meta.url), "utf8");
+  const anchor = adminHtml.indexOf('$("#settings-form")');
+  assert.ok(anchor > 0, "the settings form handler must exist");
+  const handler = adminHtml.slice(anchor, anchor + 2200);
+  assert.match(handler, /smartLinkUrl/);
+  assert.match(handler, /smartLinkEnabled/);
+  assert.match(handler, /smartLinkMinutes/);
+  /* The card's own Save/Clear buttons stay wired as well. */
+  assert.match(adminHtml, /smart-direct-save/);
+  assert.match(adminHtml, /smart-direct-clear/);
+  /* And the status line is filled from the server response (fillSmartLink). */
+  assert.match(adminHtml, /fillSmartLink\(settings\.smartLink\)/);
 });
 
 /* ---- the route itself ---------------------------------------------------- */
