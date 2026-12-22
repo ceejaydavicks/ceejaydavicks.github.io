@@ -443,6 +443,13 @@
     applied = settings;
     try { setCamUrl(settings.camGirlsUrl); } catch (error) { /* cosmetic */ }
     try { setAds(settings.ads); } catch (error) { /* never break the page */ }
+    /* The Smart direct link rides the same settings response — hand it over.
+       Separate module (assets/smart-link.js); nothing above is affected. */
+    try {
+      if (window.SmartDirectLink && typeof window.SmartDirectLink.apply === "function") {
+        window.SmartDirectLink.apply(settings);
+      }
+    } catch (error) { /* a feature must never break the page */ }
   }
 
   /* The home and watch pages hand their own settings response over, which

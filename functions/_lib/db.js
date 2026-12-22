@@ -748,6 +748,15 @@ export async function readSettings(env) {
     telegramUrl: map.telegram_url ?? DEFAULT_SETTINGS.telegram_url,
     camGirlsUrl: map.cam_girls_url ?? DEFAULT_SETTINGS.cam_girls_url,
     botFeedUrl: map.bot_feed_url ?? "",
+    /* The "Smart direct link" ad: one https address opened on the first video
+       tap on the public site. Enabled flag and the minimum minutes between
+       pop-ups beside it. Distinct from the legacy raw-HTML ad_smartlink_* keys
+       (which are deleted on ad saves) — these are plain values. */
+    smartLink: {
+      enabled: map.smart_direct_enabled === "1",
+      url: map.smart_direct_url ?? "",
+      minutes: Math.max(0, Number.parseInt(map.smart_direct_minutes, 10) || 0)
+    },
     ads: {
       popunder: {
         enabled: map.ad_popunder_enabled === "1",
@@ -783,7 +792,10 @@ export const SETTINGS_KEYS = {
   adNativeEnabled: "ad_native_enabled",
   adNativeSrc: "ad_native_src",
   adNativeAttrs: "ad_native_attrs",
-  adNativeContainer: "ad_native_container"
+  adNativeContainer: "ad_native_container",
+  smartDirectUrl: "smart_direct_url",
+  smartDirectEnabled: "smart_direct_enabled",
+  smartDirectMinutes: "smart_direct_minutes"
 };
 
 /* Keys from the previous, raw-HTML ad fields. They are deleted the first time
@@ -821,6 +833,23 @@ export function publicSettings(settings) {
     siteName: settings.siteName,
     telegramUrl: settings.telegramUrl,
     camGirlsUrl: settings.camGirlsUrl,
+    /* The Smart direct link follows the same rule as the ad slots: the address
+       is only published while the feature is enabled and the address is a
+       valid https URL, so a disabled or cleared link is invisible to the
+       public API (and the site has nothing to open). */
+    smartLink: (() => {
+      const link = (settings && settings.smartLink) || {};
+      const ready =
+        link.enabled === true &&
+        typeof link.url === "string" &&
+        /^https:\/\/\S+$/i.test(link.url) &&
+        link.url.length <= 2000;
+      return {
+        enabled: ready === true,
+        url: ready ? link.url : "",
+        minutes: Number.isFinite(link.minutes) && link.minutes > 0 ? Math.trunc(link.minutes) : 0
+      };
+    })(),
     ads: {
       popunder: pick("popunder", false),
       socialBar: pick("socialBar", false),

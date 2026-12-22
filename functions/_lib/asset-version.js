@@ -39,6 +39,7 @@ const VERSIONED_FILES = [
   "/assets/preloader.js",
   "/assets/site-nav-chat.js",
   "/assets/site-nav.js",
+  "/assets/smart-link.js",
   "/assets/site.css",
   "/assets/video-rules.js",
   "/assets/watch.css",
