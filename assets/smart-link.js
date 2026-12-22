@@ -13,12 +13,14 @@
      in a new tab — window.open(url, "_blank", "noopener,noreferrer") inside the
      same click event, then window.focus() to try to keep this site in front.
      The tap itself does exactly what it always did.
-   - While this feature is armed and has not used its pop yet, it HOLDS the
+   - While the link is DUE to pop and has not used its pop yet, it HOLDS the
      first pop: assets/ads.js keeps the Popunder script unloaded (it asks
      holdsFirstPop() before injecting), so the popunder can never race, block
      or overlay this link. The moment the link fires (or waives its pop while
-     throttled), releaseOthers() hands the popunder back and it takes over
-     from the next tap.
+     throttled), releaseOthers() hands the popunder back. While the link is
+     inside its minutes cooldown it holds NOTHING: the popunder loads at page
+     start and does its normal job — one good pop per page — and the link
+     simply takes its next turn when the cooldown has passed.
    - Never on /admin, never while the age gate is up (and only after it has
      been accepted), never for crawlers (user-agent sniffed), never on the top
      bar / menu / chips / filters / search / share / Telegram / Live chat /
@@ -91,11 +93,13 @@
 
   /* The Popunder's place in line. While this returns true the popunder script
      stays unloaded, so the smart direct link can never be raced, blocked or
-     overlaid on the first pop. It flips to false the moment the link has used
-     its pop — or waived it while throttled (this page then has no priority
-     left, even if the throttle window passes later). */
-  function holdsFirstPop(state) {
-    return Boolean(state && state.config && !state.fired && !state.waived);
+     overlaid on a first pop. It is false — the popunder is completely normal
+     from page load — whenever the link is NOT due to pop right now: already
+     fired or waived this page, or still inside its minutes cooldown (then the
+     link cannot pop anyway, so it must not hold anything). */
+  function holdsFirstPop(state, last, now) {
+    if (!state || !state.config || state.fired || state.waived) return false;
+    return !withinThrottle(state.config, last, now);
   }
 
   /* Every side effect arrives as a dependency, so the handler below is the
@@ -257,11 +261,12 @@
   }
 
   /* assets/ads.js calls holdsFirstPop() before injecting the Popunder script:
-     while this link is armed and waiting for its pop, the popunder waits. */
+     while the link is due to pop and waiting, the popunder waits — in every
+     other state (cooldown included) the popunder is completely normal. */
   window.SmartDirectLink = {
     apply: apply,
     holdsFirstPop: function () {
-      return holdsFirstPop(state);
+      return holdsFirstPop(state, lastShown(), Date.now());
     }
   };
 })();

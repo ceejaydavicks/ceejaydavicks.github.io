@@ -145,14 +145,14 @@ test("minutes 0 gives each page load its own single chance", () => {
 
 test("the smart link holds the first pop and hands the popunder back only after it fires", () => {
   const h = harness();
-  /* Armed and unfired: ads.js must NOT load the popunder yet. */
-  assert.equal(core.holdsFirstPop(h.state), true);
+  /* Armed and due: ads.js must NOT load the popunder yet. */
+  assert.equal(core.holdsFirstPop(h.state, 0, 1000000), true);
   h.tap();
   /* The pop used: the popunder is released exactly then — its script can only
      load after this click, so it can never compete for this gesture. */
   assert.equal(h.calls.open.length, 1);
   assert.equal(h.calls.released, 1);
-  assert.equal(core.holdsFirstPop(h.state), false);
+  assert.equal(core.holdsFirstPop(h.state, 1000000, 1000000), false);
   /* A second tap releases nothing again. */
   h.tap();
   assert.equal(h.calls.released, 1);
@@ -167,7 +167,7 @@ test("a throttled tap waives its pop to the popunder but keeps the page's later 
   /* No pop now — and the hold is released so the popunder can work. */
   assert.equal(h.calls.open.length, 0);
   assert.equal(h.calls.released, 1);
-  assert.equal(core.holdsFirstPop(h.state), false);
+  assert.equal(core.holdsFirstPop(h.state, 1000000, 1000000 + 60000), false);
   assert.equal(h.state.fired, false);
   /* Once the window has passed, the page can still pop. */
   h.setNow(1000000 + 6 * 60000);
@@ -175,14 +175,29 @@ test("a throttled tap waives its pop to the popunder but keeps the page's later 
   assert.equal(h.calls.open.length, 1);
 });
 
+test("during the minutes cooldown nothing is held — the popunder is normal from page load", () => {
+  /* This is the bug the live site showed: with minutes set, pages loaded
+     during the cooldown must NOT hold the popunder (the link cannot pop
+     anyway), or the popunder never does its normal job. */
+  const state = core.newState();
+  state.config = { url: "https://bootymansion.com/x", minutes: 1 };
+  const last = 1000000;
+  /* 30 seconds after the last pop: inside the 1-minute cooldown. */
+  assert.equal(core.holdsFirstPop(state, last, last + 30000), false);
+  /* A fresh visit with no pop yet: held. */
+  assert.equal(core.holdsFirstPop(state, 0, 1000000), true);
+  /* Cooldown passed: the link is due again and takes priority back. */
+  assert.equal(core.holdsFirstPop(state, last, last + 61000), true);
+});
+
 test("when no smart link is active nothing holds the popunder", () => {
   const off = core.newState();
-  assert.equal(core.holdsFirstPop(off), false);
+  assert.equal(core.holdsFirstPop(off, 0, 0), false);
   const configured = core.newState();
   configured.config = { url: "https://bootymansion.com/x", minutes: 0 };
-  assert.equal(core.holdsFirstPop(configured), true);
+  assert.equal(core.holdsFirstPop(configured, 0, 0), true);
   configured.fired = true;
-  assert.equal(core.holdsFirstPop(configured), false);
+  assert.equal(core.holdsFirstPop(configured, 0, 0), false);
 });
 
 test("a blocked pop-up (null return) or a throwing window.open is ignored silently", () => {
