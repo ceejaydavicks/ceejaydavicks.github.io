@@ -14,7 +14,7 @@ assert.ok(start >= 0 && end > start, "smart-link.js core markers must exist");
 
 const core = new Function(
   `${source.slice(start, end)}
-  return { TRIGGER_SELECTOR, STORAGE_KEY, isBot, newState, readConfig, isCardTap, withinThrottle, makeClickHandler };`
+  return { TRIGGER_SELECTOR, STORAGE_KEY, isBot, newState, readConfig, isCardTap, withinThrottle, holdsFirstPop, makeClickHandler };`
 )();
 
 /* A fake event target: closest() matches the trigger selectors only for
@@ -28,7 +28,7 @@ function target(match) {
 }
 
 function harness({ config, minutes = 0, url = "https://bootymansion.com/terms.html", storage = new Map() } = {}) {
-  const calls = { open: [], focus: 0, removed: 0 };
+  const calls = { open: [], focus: 0, removed: 0, released: 0 };
   const state = core.newState();
   state.config = config === undefined ? { url, minutes } : config;
   let now = 1000000;
@@ -40,7 +40,8 @@ function harness({ config, minutes = 0, url = "https://bootymansion.com/terms.ht
     gateUp: () => Boolean(harness.gateUp),
     open: (...args) => calls.open.push(args),
     focus: () => { calls.focus += 1; },
-    remove: () => { calls.removed += 1; }
+    remove: () => { calls.removed += 1; },
+    releaseOthers: () => { calls.released += 1; }
   });
   return {
     calls,
@@ -142,6 +143,48 @@ test("minutes 0 gives each page load its own single chance", () => {
   assert.equal(second.calls.open.length, 1);
 });
 
+test("the smart link holds the first pop and hands the popunder back only after it fires", () => {
+  const h = harness();
+  /* Armed and unfired: ads.js must NOT load the popunder yet. */
+  assert.equal(core.holdsFirstPop(h.state), true);
+  h.tap();
+  /* The pop used: the popunder is released exactly then — its script can only
+     load after this click, so it can never compete for this gesture. */
+  assert.equal(h.calls.open.length, 1);
+  assert.equal(h.calls.released, 1);
+  assert.equal(core.holdsFirstPop(h.state), false);
+  /* A second tap releases nothing again. */
+  h.tap();
+  assert.equal(h.calls.released, 1);
+});
+
+test("a throttled tap waives its pop to the popunder but keeps the page's later chance", () => {
+  const storage = new Map();
+  storage.set("last", String(1000000));
+  const h = harness({ minutes: 5, storage });
+  h.setNow(1000000 + 60000);
+  h.tap();
+  /* No pop now — and the hold is released so the popunder can work. */
+  assert.equal(h.calls.open.length, 0);
+  assert.equal(h.calls.released, 1);
+  assert.equal(core.holdsFirstPop(h.state), false);
+  assert.equal(h.state.fired, false);
+  /* Once the window has passed, the page can still pop. */
+  h.setNow(1000000 + 6 * 60000);
+  h.tap();
+  assert.equal(h.calls.open.length, 1);
+});
+
+test("when no smart link is active nothing holds the popunder", () => {
+  const off = core.newState();
+  assert.equal(core.holdsFirstPop(off), false);
+  const configured = core.newState();
+  configured.config = { url: "https://bootymansion.com/x", minutes: 0 };
+  assert.equal(core.holdsFirstPop(configured), true);
+  configured.fired = true;
+  assert.equal(core.holdsFirstPop(configured), false);
+});
+
 test("a blocked pop-up (null return) or a throwing window.open is ignored silently", () => {
   const state = core.newState();
   state.config = { url: "https://bootymansion.com/terms.html", minutes: 0 };
@@ -188,6 +231,15 @@ test("storage errors never break the handler", () => {
 test("the site hands the settings over and loads the module on both shells", () => {
   const adsJs = readFileSync(new URL("../../assets/ads.js", import.meta.url), "utf8");
   assert.match(adsJs, /SmartDirectLink\.apply\(settings\)/);
+  /* Ordering matters: the hand-off must arm the hold BEFORE setAds mounts the
+     popunder, or the popunder would load first and race the first pop. */
+  assert.ok(
+    adsJs.indexOf("SmartDirectLink.apply(settings)") < adsJs.indexOf("setAds(settings.ads)"),
+    "the SmartDirectLink hand-off must run before setAds in apply"
+  );
+  /* The popunder respects the hold and is released after the first pop. */
+  assert.match(adsJs, /holdsFirstPop/);
+  assert.match(adsJs, /releasePopunder/);
   const indexHtml = readFileSync(new URL("../../index.html", import.meta.url), "utf8");
   const watchHtml = readFileSync(new URL("../../watch/index.html", import.meta.url), "utf8");
   assert.match(indexHtml, /src="\/assets\/smart-link\.js"/);
