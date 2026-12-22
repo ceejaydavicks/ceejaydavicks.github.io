@@ -13,6 +13,12 @@
      in a new tab — window.open(url, "_blank", "noopener,noreferrer") inside the
      same click event, then window.focus() to try to keep this site in front.
      The tap itself does exactly what it always did.
+   - While this feature is armed and has not used its pop yet, it HOLDS the
+     first pop: assets/ads.js keeps the Popunder script unloaded (it asks
+     holdsFirstPop() before injecting), so the popunder can never race, block
+     or overlay this link. The moment the link fires (or waives its pop while
+     throttled), releaseOthers() hands the popunder back and it takes over
+     from the next tap.
    - Never on /admin, never while the age gate is up (and only after it has
      been accepted), never for crawlers (user-agent sniffed), never on the top
      bar / menu / chips / filters / search / share / Telegram / Live chat /
@@ -47,7 +53,7 @@
   }
 
   function newState() {
-    return { config: null, fired: false, listening: false };
+    return { config: null, fired: false, waived: false, listening: false };
   }
 
   /* The config the site may act on: enabled and a valid https address, or
@@ -83,6 +89,15 @@
     );
   }
 
+  /* The Popunder's place in line. While this returns true the popunder script
+     stays unloaded, so the smart direct link can never be raced, blocked or
+     overlaid on the first pop. It flips to false the moment the link has used
+     its pop — or waived it while throttled (this page then has no priority
+     left, even if the throttle window passes later). */
+  function holdsFirstPop(state) {
+    return Boolean(state && state.config && !state.fired && !state.waived);
+  }
+
   /* Every side effect arrives as a dependency, so the handler below is the
      exact code the site runs and the tests exercise it unchanged. */
   function makeClickHandler(deps) {
@@ -103,7 +118,21 @@
       } catch (error) {
         last = 0;
       }
-      if (withinThrottle(state.config, last, now)) return;
+      if (withinThrottle(state.config, last, now)) {
+        /* Throttled: no pop to give right now, so the first pop goes back to
+           the rest of the site (the Popunder takes the next tap). The page
+           keeps its once-per-window chance — if the window passes later and
+           the user taps a card again, the link can still open. */
+        state.waived = true;
+        if (typeof deps.releaseOthers === "function") {
+          try {
+            deps.releaseOthers();
+          } catch (error) {
+            /* Ignore. */
+          }
+        }
+        return;
+      }
 
       /* Once per page: from here, no later tap on this page load fires. */
       state.fired = true;
@@ -127,6 +156,17 @@
       }
       /* Removed after firing, unless the minutes value is above 0. */
       if (state.config.minutes === 0 && typeof deps.remove === "function") deps.remove();
+
+      /* The first pop has been used — release the Popunder, which takes over
+         from the next tap. Its script can only load after this click, so it
+         can never compete for this gesture. */
+      if (typeof deps.releaseOthers === "function") {
+        try {
+          deps.releaseOthers();
+        } catch (error) {
+          /* Ignore. */
+        }
+      }
     };
   }
 
@@ -182,6 +222,12 @@
       },
       remove: function () {
         if (removeListener) removeListener();
+      },
+      /* Hands the first pop back to the Popunder (assets/ads.js held it). */
+      releaseOthers: function () {
+        if (window.SiteAds && typeof window.SiteAds.releasePopunder === "function") {
+          window.SiteAds.releasePopunder();
+        }
       }
     });
     document.addEventListener("click", handler, { capture: true, passive: true });
@@ -210,5 +256,12 @@
     }
   }
 
-  window.SmartDirectLink = { apply: apply };
+  /* assets/ads.js calls holdsFirstPop() before injecting the Popunder script:
+     while this link is armed and waiting for its pop, the popunder waits. */
+  window.SmartDirectLink = {
+    apply: apply,
+    holdsFirstPop: function () {
+      return holdsFirstPop(state);
+    }
+  };
 })();

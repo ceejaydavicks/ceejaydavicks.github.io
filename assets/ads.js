@@ -145,7 +145,14 @@
   }
 
   /* ---- popunder: once, in <head> ---------------------------------------- */
+  /* While the Smart direct link (assets/smart-link.js) still holds the first
+     pop, the popunder script is held back here so it can never race, block or
+     overlay it: the smart link always pops first, and the popunder takes over
+     from the next tap (SiteAds.releasePopunder runs after it fires). When no
+     smart link is active the gate is always open. */
   function mountPopunder() {
+    if (window.SmartDirectLink && typeof window.SmartDirectLink.holdsFirstPop === "function"
+        && window.SmartDirectLink.holdsFirstPop()) return;
     var ad = adOf("popunder");
     if (!ad || state.popunder) return;
     state.popunder = injectScript(ad.src, ad.attrs, document.head) || state.popunder;
@@ -364,6 +371,12 @@
       /* The page re-rendered its slot: fill it if it is empty again. */
       try { requestNative(); } catch (error) { /* never break the page */ }
     },
+    /* Called by the Smart direct link once its first pop has been used (or
+       waived while throttled): the held popunder loads now and starts working
+       on the next tap. */
+    releasePopunder: function () {
+      try { mountPopunder(); } catch (error) { /* never break the page */ }
+    },
     /* True when this module has already emptied the slot (a cleared ad), so
        the page may place the slot again for its next view. */
     consumed: function () { return state.nativeReset; },
@@ -441,15 +454,17 @@
     if (!settings || typeof settings !== "object") return;
     if (settings === applied) return;
     applied = settings;
-    try { setCamUrl(settings.camGirlsUrl); } catch (error) { /* cosmetic */ }
-    try { setAds(settings.ads); } catch (error) { /* never break the page */ }
-    /* The Smart direct link rides the same settings response — hand it over.
-       Separate module (assets/smart-link.js); nothing above is affected. */
+    /* The Smart direct link rides the same settings response — hand it over
+       FIRST, so it can hold the first pop before anything below mounts the
+       popunder (assets/smart-link.js is a separate module; nothing else is
+       affected). */
     try {
       if (window.SmartDirectLink && typeof window.SmartDirectLink.apply === "function") {
         window.SmartDirectLink.apply(settings);
       }
     } catch (error) { /* a feature must never break the page */ }
+    try { setCamUrl(settings.camGirlsUrl); } catch (error) { /* cosmetic */ }
+    try { setAds(settings.ads); } catch (error) { /* never break the page */ }
   }
 
   /* The home and watch pages hand their own settings response over, which
