@@ -218,9 +218,16 @@
      the loader is covering a finished page and has no business staying. This
      is what turns a 2-second wait on a weak connection into "the page is
      there", instead of an overlay over content the visitor cannot touch. */
-  document.addEventListener("DOMContentLoaded", () => {
-    if (pageOpened()) hide();
-  });
+  /* THE PARSE IS THE LOADER'S JOB, AND IT IS DONE.
+     The overlay is here to cover the trip to the page, not to wait for data —
+     the page draws its own skeleton and error states. Holding it up on a
+     content test (`pageOpened`) meant a page that laid out small — a locked
+     body, an age gate, a thin first screen on a phone — kept the spinner on
+     top until the failsafe at 8 s, which reads exactly like "it loads after a
+     while". It now leaves as soon as the document is parsed. The failsafe
+     message still fires, for the case it was written for: a tap whose page
+     never parses at all. */
+  document.addEventListener("DOMContentLoaded", () => { hide(); }, { once: true });
 
   /* The new page is ready. */
   window.addEventListener("load", hide, { once: true });
