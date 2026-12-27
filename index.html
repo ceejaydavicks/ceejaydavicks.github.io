@@ -101,17 +101,19 @@
 
   <script src="/assets/preloader.js"></script>
   <script id="preloader-guard">
-    /* The loader is created when preloader.js runs. On a page whose content is
-       already in the HTML the `load` event can have fired by then, and the
-       loader would sit over a finished page until its 8s failsafe. Hide it
-       immediately in that case. */
+    /* The loader owns its failsafe (preloader.js): this only reports that the
+       page is ready. No second timer here — a blind 8-second hide would hide
+       the loader's own "this is taking longer" message. */
     (function () {
-      var preloader = document.getElementById("preloader");
-      if (!preloader) return;
-      var hide = function () { preloader.classList.add("is-done"); };
-      if (document.readyState === "complete") hide();
-      else window.addEventListener("load", hide, { once: true });
-      window.setTimeout(hide, 8000);
+      var done = function () {
+        if (window.Preloader && typeof window.Preloader.done === "function") window.Preloader.done();
+        else {
+          var node = document.getElementById("preloader");
+          if (node) node.classList.add("is-done");
+        }
+      };
+      if (document.readyState === "complete") done();
+      else window.addEventListener("load", done, { once: true });
     })();
   </script>
 
@@ -161,7 +163,11 @@
     </div>
 
     <div class="feed-error" id="feed-error" hidden>
-      <button class="btn btn-accent" type="button" id="retry-catalogue">Couldn't load videos. Tap to retry</button>
+      <p class="feed-error__text">Couldn't load the videos. Your connection looks slow.</p>
+      <div class="feed-error__actions">
+        <button class="btn btn-accent" type="button" id="retry-catalogue">Tap to retry</button>
+        <a class="btn btn-ghost" id="open-anyway-feed" href="/">Open anyway</a>
+      </div>
     </div>
 
     <!-- ONE MIXED FEED: Shorts and Movies shuffled together, roughly half the
@@ -341,45 +347,44 @@
     // True for lean API rows (which need mapping), false for bundled samples.
     let apiLive = false;
 
-    if (window.Catalogue) {
-      try {
-        // Settings fail soft; the catalogue is the one load that must succeed.
-        const [catalogue, settings] = await Promise.all([
-          window.Catalogue.load(),
-          window.Catalogue.settings()
-        ]);
-        rawVideos = Array.isArray(catalogue.videos) ? catalogue.videos : [];
-        siteSettings = settings || null;
-        apiLive = true;
-      } catch (error) {
-        loadError = true;
-        console.warn("Video catalogue unavailable after retries.", error);
-        try { siteSettings = await window.Catalogue.settings(); } catch (ignored) { /* decorative */ }
-      }
-    } else {
-      // The shared loader itself is missing (e.g. a broken static deploy).
-      // The bundled samples keep a legible page instead of a blank one.
-      try {
-        ({ videos: rawVideos } = await import("./videos.js"));
-      } catch (error) {
-        console.warn("videos.js could not be loaded:", error);
-        loadError = true;
-      }
+    /* NOTHING BELOW WAITS FOR THE NETWORK.
+       ---------------------------------------------------------------------
+       This module used to open with `await Promise.all([Catalogue.load(),
+       Catalogue.settings()])` — a top-level await on the whole catalogue
+       (~185 KB over two requests). A module that awaits at the top level does
+       not finish evaluating, and a document holding such a module does not
+       fire `load`, so the loader stayed on screen and NOTHING on the page was
+       wired until the catalogue arrived: on a slow phone that is eight seconds
+       of a loader over a page whose menus and cards did not respond.
+
+       Now the page starts from whatever it already has — the last good
+       catalogue in localStorage, or the cards the server wrote into the HTML —
+       and the network refreshes it in the background (startRefresh below). */
+    const SEED = (function () {
+      try { return window.Catalogue?.latest?.() || null; } catch (error) { return null; }
+    })();
+    if (SEED && Array.isArray(SEED.videos) && SEED.videos.length) {
+      rawVideos = SEED.videos;
+      apiLive = true;
     }
 
     // Site name, Telegram link and the three ad slots are edited in /admin.
-
-    if (siteSettings) {
-      const siteName = clean(siteSettings.siteName);
+    // Called once at boot (if a stored settings copy exists) and again when the
+    // real response arrives; it only ever writes the branding, so doing it
+    // twice is free and cannot flash a wrong value.
+    function applySettings(settings) {
+      if (!settings) return;
+      const siteName = clean(settings.siteName);
       if (siteName) SITE_NAME = siteName.slice(0, 60);
 
-      const telegram = clean(siteSettings.telegramUrl);
+      const telegram = clean(settings.telegramUrl);
       if (/^https?:\/\//i.test(telegram)) TELEGRAM_URL = telegram;
+
 
       /* The sponsored Live chat link and the three ad placements come from the
          same settings response. assets/ads.js applies them (it reuses this very
          load), so nothing here parses ad markup. */
-      window.SiteAds?.fromSettings?.(siteSettings);
+      window.SiteAds?.fromSettings?.(settings);
     }
 
     // Every tag of a video, as a list. The panel writes them comma separated.
@@ -507,19 +512,41 @@
        ever shown twice. */
     const FIRST_PAINT = window.Catalogue?.firstPaintRows?.() || null;
 
-    const siteVideos = (Array.isArray(rawVideos) ? rawVideos : [])
-      .map(apiLive ? apiRowToVideo : (video) => video)
-      .filter(Boolean);
-
-    const VIDEOS = siteVideos.map(normalizeVideo).filter(Boolean);
+    /* These are `let` on purpose: the same bindings are rebuilt when fresher
+       data arrives (applyData), instead of the page being able to exist only
+       once, after one blocking download. */
+    let siteVideos = [];
+    let VIDEOS = [];
 
     /* The first paint is only used when the feed itself came back empty or
        failed: a working feed is the page, and re-rendering it over the cards
        the server already wrote would only cause a flicker. */
-    const firstPaintVideos = (!VIDEOS.length && FIRST_PAINT)
-      ? FIRST_PAINT.map((row, index) => normalizeVideo(row, index)).filter(Boolean)
-      : [];
-    const PAINT_VIDEOS = VIDEOS.length ? VIDEOS : firstPaintVideos;
+    let firstPaintVideos = [];
+    let PAINT_VIDEOS = [];
+
+    /* THE ONE PLACE THE PAGE'S DATA IS TURNED INTO WHAT IT RENDERS.
+       Called synchronously at boot with whatever was already available, and
+       again whenever the network answers. Everything it derives is rebuilt, so
+       there is no second, divergent copy of the same list. */
+    function applyData(rows, fromApi) {
+      rawVideos = Array.isArray(rows) ? rows : [];
+      apiLive = fromApi !== false;
+      siteVideos = rawVideos
+        .map(apiLive ? apiRowToVideo : (video) => video)
+        .filter(Boolean);
+      VIDEOS = siteVideos.map(normalizeVideo).filter(Boolean);
+      firstPaintVideos = (!VIDEOS.length && FIRST_PAINT)
+        ? FIRST_PAINT.map((row, index) => normalizeVideo(row, index)).filter(Boolean)
+        : [];
+      PAINT_VIDEOS = VIDEOS.length ? VIDEOS : firstPaintVideos;
+      RECENCY_RANK = new Map(PAINT_VIDEOS.map((video, index) => [video.id, index]));
+      categories = [...new Set(PAINT_VIDEOS.flatMap(videoTags).filter((tag) => !/^(all|shorts|movies)$/i.test(tag)))];
+      BY_RECENCY = PAINT_VIDEOS.slice();
+      PINNED_FIRST = BY_RECENCY.slice()
+        .sort((a, b) => Number(Boolean(b.pinned || b.featured)) - Number(Boolean(a.pinned || a.featured)));
+      MOVIES = PINNED_FIRST.filter(isMovie);
+      SHORTS = PINNED_FIRST.filter(isShort);
+    }
 
     const videoKind = (video) => window.VideoRules.kind(video.durationSeconds);
     const isShort = (video) => videoKind(video) === "short";
@@ -536,7 +563,7 @@
        and the search tie-break. Pinned-first is applied locally from the
        pinned/featured flags, so no date is needed for that either.
        ================================================================ */
-    const RECENCY_RANK = new Map(PAINT_VIDEOS.map((video, index) => [video.id, index]));
+    let RECENCY_RANK = new Map();
     function recencyScore(video) {
       const rank = RECENCY_RANK.get(video && video.id);
       return Number.isFinite(rank) ? PAINT_VIDEOS.length - rank : 0;
@@ -546,12 +573,12 @@
       return [...new Set([...(video.tags || []), video.tag].map((tag) => clean(tag)).filter(Boolean))];
     }
 
-    const categories = [...new Set(PAINT_VIDEOS.flatMap(videoTags).filter((tag) => !/^(all|shorts|movies)$/i.test(tag)))];
+    let categories = [];
     /* The API is already newest-first. Keep that exact order. */
-    const BY_RECENCY = PAINT_VIDEOS.slice();
-    const PINNED_FIRST = BY_RECENCY.slice().sort((a, b) => Number(Boolean(b.pinned || b.featured)) - Number(Boolean(a.pinned || a.featured)));
-    const MOVIES = PINNED_FIRST.filter(isMovie);
-    const SHORTS = PINNED_FIRST.filter(isShort);
+    let BY_RECENCY = [];
+    let PINNED_FIRST = [];
+    let MOVIES = [];
+    let SHORTS = [];
 
     const pageParams = new URLSearchParams(window.location.search);
     const requestedView = pageParams.get("view");
@@ -876,9 +903,9 @@
        exactly where the home feed stopped.
        `homeSize` is fixed per seed (not per render), so browsing between Home
        and the Library never changes how long the home feed is. */
-    let mixedFeed = PINNED_FIRST;
-    let mixedHome = PINNED_FIRST;
-    let catalogueFeed = PINNED_FIRST;  /* Shorts / Movies page */
+    let mixedFeed = [];
+    let mixedHome = [];
+    let catalogueFeed = [];  /* Shorts / Movies page */
 
     /* Halve the library for the home feed: ceil(total / 2), never fewer than
        12 (unless that is the whole library) and never more than 60. */
@@ -1981,11 +2008,35 @@
     function showFeedError() {
       const panel = $("#feed-error");
       if (panel) panel.hidden = false;
+      /* With cards already on screen the FEED is what failed, so the message
+         says that instead of claiming the page is empty. */
+      const text = panel && panel.querySelector(".feed-error__text");
+      if (text) {
+        text.textContent = PAINT_VIDEOS.length
+          ? "Couldn't load the full feed. Your connection looks slow."
+          : "Couldn't load the videos. Your connection looks slow.";
+      }
+      /* "Open anyway" is a plain link back to this page: the browser follows
+         it with no script at all, which is the honest fallback when the
+         scripted path is the thing that failed. */
+      const openAnyway = $("#open-anyway-feed");
+      if (openAnyway) openAnyway.href = window.location.pathname + window.location.search;
       const button = $("#retry-catalogue");
-      button?.addEventListener("click", () => {
-        window.Catalogue?.clear();
-        window.location.reload();
-      }, { once: true });
+      if (button && !button.dataset.wired) {
+        button.dataset.wired = "1";
+        /* Retry in place: ask again and repaint. Never a reload of a page the
+           visitor is already reading. */
+        button.addEventListener("click", () => {
+          window.Catalogue?.clear();
+          hideFeedError();
+          startRefresh();
+        });
+      }
+    }
+
+    function hideFeedError() {
+      const panel = $("#feed-error");
+      if (panel) panel.hidden = true;
     }
 
     function setupCardPrefetch() {
@@ -2018,17 +2069,10 @@
       }
     }
 
-    syncBranding();
-    setupTheme();
-    window.SiteNav?.setCategories(categories);
-    applyTelegramLinks();
-    setupSearch();
-    setupEvents();
-    ensurePageVisible();
-    /* The landing view. When the server wrote the cards and the feed did not
-       arrive, the first paint is drawn: the newest videos, in the same grid, as
-       real cards with real links. A working feed renders exactly as before. */
-    if (firstPaintVideos.length) {
+    /* The server's cards, exactly as they arrived. Used when the feed has not
+       answered yet: they are real cards with real links, so the page is
+       complete and tappable while the request is still in flight. */
+    function renderFirstPaintCards() {
       renderChips();
       const mixed = firstPaintVideos.slice();
       showPaginatedGrid($("#discover-grid"), mixed, { native: false });
@@ -2039,17 +2083,117 @@
       if (more) more.replaceChildren();
       const end = $("#feed-end");
       if (end) end.hidden = true;
-    } else if (loadError) {
-      // Still show the filter bar so the page is recognisable, never blank.
-      renderChips();
-      showFeedError();
-    } else {
-      renderPage();
     }
+
+    let firstDataPainted = false;
+    let restoredFeed = false;
+
+    /* Fresher rows, from the first page or from the whole catalogue. */
+    function paintData(rows) {
+      if (!Array.isArray(rows) || !rows.length) return;
+      applyData(rows, true);
+      window.SiteNav?.setCategories(categories);
+      rebuildOrders();
+      hideFeedError();
+      renderPage();
+      if (!firstDataPainted) {
+        firstDataPainted = true;
+        /* Back/forward restores the visitor's place on the FIRST paint that has
+           a list to place them in, whichever one that is. */
+        if (cameFromHistory && !restoredFeed) {
+          restoredFeed = true;
+          restoreFeed(savedFeed, seed);
+        }
+      }
+    }
+
+    /* THE BACKGROUND REFRESH. Nothing waits for it; a failure only matters if
+       the page had nothing to show in the first place. */
+    async function startRefresh() {
+      if (!window.Catalogue) {
+        loadError = true;
+        if (!PAINT_VIDEOS.length) { renderChips(); showFeedError(); }
+        return;
+      }
+
+      /* Settings are decorative: they never gate the feed. */
+      window.Catalogue.settings()
+        .then((settings) => {
+          siteSettings = settings || null;
+          applySettings(siteSettings);
+          syncBranding();
+          applyTelegramLinks();
+        })
+        .catch(() => { /* a missing Live chat link must not affect a single card */ });
+
+      /* THE FIRST PAGE (60 rows): enough for the first screen and the first
+         scroll, one cached request. Skipped only when a STORED catalogue is on
+         screen; the server's first-paint cards are a stopgap and are replaced
+         by the real feed as soon as it arrives. */
+      if (!(SEED && Array.isArray(SEED.videos) && SEED.videos.length)) {
+        try {
+          const first = await window.Catalogue.first();
+          paintData(first.videos);
+        } catch (error) {
+          /* A first page that failed has already used its three attempts (and
+             a 4xx/429 was not retried at all). Asking for the whole catalogue
+             now would be the same request again, so the visitor gets the retry
+             button instead of a second silent wait. */
+          loadError = true;
+          console.warn("Video catalogue unavailable:", error);
+          renderChips();
+          showFeedError();
+          return;
+        }
+      }
+
+      /* Then the rest, in the background. */
+      try {
+        const all = await window.Catalogue.load();
+        paintData(all.videos);
+      } catch (error) {
+        loadError = true;
+        console.warn("Video catalogue unavailable after retries.", error);
+        /* Shown even when the server's cards are on screen: the feed beside
+           them is what failed, and the visitor needs a way to ask again. */
+        renderChips();
+        showFeedError();
+      }
+    }
+
+    syncBranding();
+    setupTheme();
+    window.SiteNav?.setCategories(categories);
+    applyTelegramLinks();
+    setupSearch();
+    setupEvents();
+    ensurePageVisible();
     setupCardPrefetch();
     syncSearchInputs(state.query);
     setupFeedPersistence(activeKeys.feed, () => seed);
-    if (cameFromHistory) restoreFeed(savedFeed, seed);
+
+    /* THE SYNCHRONOUS BOOT: whatever the page already has, on screen now.
+       `applyData` turns the stored catalogue (or, below, the server's own
+       first paint) into the same structures a network response would — before
+       a single request is made. That is the whole stale-while-revalidate
+       contract: a weak connection still sees content, and the refresh only
+       ever replaces it with something fresher. */
+    applyData(rawVideos, apiLive);
+
+    if (VIDEOS.length) {
+      rebuildOrders();
+      renderPage();
+      if (cameFromHistory) {
+        restoredFeed = true;
+        restoreFeed(savedFeed, seed);
+      }
+    } else if (firstPaintVideos.length) {
+      renderFirstPaintCards();
+    }
+    /* Otherwise the server's own cards stay exactly as they are: no blank grid,
+       no skeleton, nothing to wait for. */
+
+    startRefresh();
 
   </script>
 </body>

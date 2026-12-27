@@ -237,38 +237,36 @@ const RULES = window.VideoRules || {
 
 const isShort = (video) => RULES.isShort(video.durationSeconds);
 
-/* ---- data --------------------------------------------------------------- */
+/* ---- data ---------------------------------------------------------------
 
-/* One shared, retried, session-cached load for this page and the shared nav. */
+   NOTHING ON THIS PAGE WAITS FOR THE CATALOGUE ANY MORE.
+   ---------------------------------------------------------------------------
+   This module used to open with `await Promise.all([Catalogue.load(),
+   Catalogue.settings()])` — a top-level await on the WHOLE catalogue. A module
+   that awaits at the top level does not finish evaluating, and a document with
+   such a module does not fire `load`, so on a slow connection every line below
+   this point (the player upgrade, "More like this", hiding the skeleton, and
+   the loader's own hide) waited for a ~185 KB download. The loader sat on the
+   screen until its 8-second failsafe hid it over a page with no cards on it.
+   That is the "tap does nothing / stays blank" report.
+
+   The server already writes the video's title, player and source into THIS
+   document (functions/_lib/seo-page.js), so the page is playable before any
+   script runs. Everything else — the ranked related list, settings — is
+   loaded in the background by `startLoading()` and painted when it arrives.
+   ========================================================================== */
+
 let loadError = false;
-let catalogueResult = { videos: [] };
-let settingsResultValue = {};
-if (window.Catalogue) {
-  try {
-    const [catalogue, settings] = await Promise.all([
-      window.Catalogue.load(),
-      window.Catalogue.settings()
-    ]);
-    catalogueResult = catalogue;
-    settingsResultValue = settings || {};
-  } catch (error) {
-    loadError = true;
-    console.warn("Video catalogue unavailable after retries.", error);
-  }
-} else {
-  const [videosResult, settingsResult] = await Promise.allSettled([
-    fetchJson("/api/videos?shape=nodates2"),
-    fetchJson("/api/settings")
-  ]);
-  if (videosResult.status === "fulfilled") catalogueResult = videosResult.value || { videos: [] };
-  else loadError = true;
-  if (settingsResult.status === "fulfilled") {
-    settingsResultValue = (settingsResult.value && settingsResult.value.settings) || {};
-  }
+/* Filled by applyCatalogue(); the page never blocks on it. */
+let VIDEOS = [];
+let RECENCY_RANK = new Map();
+
+function recencyScore(video) {
+  const rank = RECENCY_RANK.get(video && video.id);
+  return Number.isFinite(rank) ? VIDEOS.length - rank : 0;
 }
 
-{
-  const settings = settingsResultValue;
+function applySettings(settings) {
   const siteName = clean(settings.siteName);
   if (siteName) SITE_NAME = siteName.slice(0, 60);
   const telegram = clean(settings.telegramUrl);
@@ -278,16 +276,11 @@ if (window.Catalogue) {
   window.SiteAds?.fromSettings?.(settings);
 }
 
-const rows = Array.isArray(catalogueResult.videos) ? catalogueResult.videos : [];
-const VIDEOS = rows.map(rowToVideo).filter(Boolean);
-
-/* Recency is a server-side sort (ORDER BY created_at DESC). The browser only
-   receives the resulting order, never a date. A row's position becomes a
-   plain rank used as the final tie-break for "More like this". */
-const RECENCY_RANK = new Map(VIDEOS.map((video, index) => [video.id, index]));
-function recencyScore(video) {
-  const rank = RECENCY_RANK.get(video && video.id);
-  return Number.isFinite(rank) ? VIDEOS.length - rank : 0;
+/* Rows arrive once, from the same in-flight request the shared nav uses. */
+function applyCatalogue(catalogue) {
+  const rows = Array.isArray(catalogue && catalogue.videos) ? catalogue.videos : [];
+  VIDEOS = rows.map(rowToVideo).filter(Boolean);
+  RECENCY_RANK = new Map(VIDEOS.map((video, index) => [video.id, index]));
 }
 
 /* ---- the video that was asked for --------------------------------------- */
@@ -334,10 +327,19 @@ function numericIdFor(botId) {
 /* The catalogue's own ids carry an "a" prefix on numeric rows (a61) and are
    bare for bot rows (tg-98882ffa340f), so compare on the bare form. */
 const bareId = (value) => String(value == null ? "" : value).replace(/^a(?=\d)/, "");
-let current =
-  VIDEOS.find((video) => bareId(video.id) === requested) ||
-  VIDEOS.find((video) => String(video.id) === requested) ||
-  null;
+/* Resolved from the catalogue when it arrives (see `resolveFromCatalogue`),
+   and from the server's own row immediately below. Never a blocking wait. */
+let current = null;
+
+/* True when the document arrived already rendered for this video, so the
+   caption, title and meta on screen are the server's own. */
+let infoServedByServer = false;
+
+function findCurrent() {
+  return VIDEOS.find((video) => bareId(video.id) === requested) ||
+    VIDEOS.find((video) => String(video.id) === requested) ||
+    null;
+}
 
 /* The list is deliberately lean: only the watch page needs the playable URL
    and the longer description. A detail prefetched from a card on the home
@@ -431,55 +433,63 @@ if (served) {
   }
 }
 
-if (window.Catalogue) {
+/* THE DETAIL IS A FALLBACK, NEVER A GATE.
+   ---------------------------------------------------------------------------
+   This block used to run at module TOP LEVEL, with two `await`s, so the whole
+   page waited for it. It now runs after the page is already on screen, and
+   only when the document did not already carry a playable source.
+
+   It is still exactly ONE request (see assets/catalogue.js: the detail is a
+   single GET with a 15-second budget), and it is skipped entirely on every
+   page the server rendered with its source embedded. */
+async function resolveDetail() {
   const detailId = numericIdFor(requested);
-  if (current) {
-    /* A PREFETCHED ROW IS NOT A DETAIL.
-       `cachedDetail` is filled by prefetch() with a lean card row, and it used
-       to be the ONLY thing this block consulted — so a video whose card had
-       been prefetched (pointerdown, focus, or the two above-the-fold cards on
-       the home/Movies/Library grids) was merged with a row that has no
-       video_url and never asked the server for the real one. That is precisely
-       the reported split: cards that had warmed their detail FAILED, and
-       "More like this" cards — which the watch page never prefetches — worked.
-       So a lean cached row is used for its text, and the real detail is still
-       fetched unless the cached row was a full one. */
-    const cached = window.Catalogue.cachedDetail(detailId || requested);
-    if (cached) current = mergeDetail(current, cached);
-    /* THE INVARIANT: never render a player for a row that has no source while
-       a source might still exist. `!current.hasSource` is the condition — not
-       "the player is empty" — because a lean row can look complete. */
-    if (detailId && !(current && current.hasSource)) {
-      const detail = await window.Catalogue.detail(detailId);
-      if (detail) current = mergeDetail(current, detail);
-    }
-  } else if (detailId) {
-    const detail = await window.Catalogue.detail(detailId);
-    if (detail) current = rowToVideo(detail);
-  }
-  if (detailId) window.Catalogue.prefetch(detailId);
-} else if (requested && (!current || !current.hasSource)) {
-  /* NO CATALOGUE MODULE, OR THE LIST DID NOT GIVE US A SOURCE.
-     Ask the detail endpoint directly. This used to be skipped whenever the
-     catalogue itself had failed (`!loadError`), which is backwards: a failed
-     list is exactly when the one row that matters is worth a single direct
-     request. "Do not show the error without trying the fallback first" — this
-     is that fallback. Still exactly ONE request, and only when the page has no
-     playable source yet. */
-  const direct = /^\d+$/.test(requested)
-    ? requested
-    : numericIdFor(requested) ||
-      (/\/watch\/(\d{1,20})(?:-|$)/.exec(document.querySelector('link[rel="canonical"]')?.getAttribute("href") || "") || [])[1];
-  if (direct) {
-    try {
-      const payload = await fetchJson(`/api/videos/${encodeURIComponent(direct)}?shape=nodates2`);
-      if (payload && payload.video) {
-        current = current ? mergeDetail(current, payload.video) : rowToVideo(payload.video);
+
+  if (window.Catalogue) {
+    if (current) {
+      /* A PREFETCHED ROW IS NOT A DETAIL.
+         `cachedDetail` is filled by prefetch() with a lean card row, and it
+         used to be the ONLY thing consulted, so a video whose card had been
+         prefetched was merged with a row that has no video_url and never asked
+         the server for the real one. A lean cached row is used for its text,
+         and the real detail is still fetched unless it was a full row. */
+      const cached = window.Catalogue.cachedDetail(detailId || requested);
+      if (cached) current = mergeDetail(current, cached);
+      /* THE INVARIANT: never render a player for a row that has no source while
+         a source might still exist. `!current.hasSource` is the condition — not
+         "the player is empty" — because a lean row can look complete. */
+      if (detailId && !(current && current.hasSource)) {
+        const detail = await window.Catalogue.detail(detailId);
+        if (detail) current = mergeDetail(current, detail);
       }
-    } catch (error) {
-      /* Leave `current` as it is: the player reports its own reason. */
+    } else if (detailId) {
+      const detail = await window.Catalogue.detail(detailId);
+      if (detail) current = rowToVideo(detail);
+    }
+    if (detailId) window.Catalogue.prefetch(detailId);
+    return Boolean(current);
+  }
+
+  if (requested && (!current || !current.hasSource)) {
+    /* NO CATALOGUE MODULE, OR THE PAGE HAS NO SOURCE.
+       Ask the detail endpoint directly. Still exactly ONE request, and only
+       when the page has no playable source yet. */
+    const direct = /^\d+$/.test(requested)
+      ? requested
+      : numericIdFor(requested) ||
+        (/\/watch\/(\d{1,20})(?:-|$)/.exec(document.querySelector('link[rel="canonical"]')?.getAttribute("href") || "") || [])[1];
+    if (direct) {
+      try {
+        const payload = await fetchJson(`/api/videos/${encodeURIComponent(direct)}?shape=nodates2`);
+        if (payload && payload.video) {
+          current = current ? mergeDetail(current, payload.video) : rowToVideo(payload.video);
+        }
+      } catch (error) {
+        /* Leave `current` as it is: the player reports its own reason. */
+      }
     }
   }
+  return Boolean(current);
 }
 
 /* ---- page title and meta tags ------------------------------------------ */
@@ -1060,7 +1070,10 @@ function renderInfo(video) {
   if (video.caption) {
     caption.textContent = video.caption;
     caption.hidden = false;
-  } else {
+  } else if (!infoServedByServer) {
+    /* The server writes this page's caption into the HTML. A row that did not
+       carry one (the source the server embedded, or a lean card) must not
+       erase it. */
     caption.hidden = true;
   }
 
@@ -1466,7 +1479,14 @@ function renderRelatedChunk() {
 
   let chunk = relatedItems.slice(relatedShown, relatedShown + RELATED_PAGE);
   if (!chunk.length) chunk = nextEndlessChunk();
-  if (!chunk.length) return; // Only possible when the catalogue has no other video.
+  if (!chunk.length) {
+    /* THE END OF WHAT THIS PAGE HAS. The first page is 60 rows; the rest of
+       the catalogue is asked for only now — when the visitor has actually
+       reached the end of the list — instead of downloading it on every watch
+       page. `requestRest` is idempotent and a no-op once it has run. */
+    requestRest();
+    return;
+  }
 
   const cards = grid._masonryCards || (grid._masonryCards = []);
   const additions = [];
@@ -1485,6 +1505,23 @@ function renderRelatedChunk() {
   /* Keep feeding until the sentinel is outside the 800px look-ahead, so a
      short batch can never leave the list stalled with the sentinel on screen. */
   if (relatedSentinelNear()) scheduleRelatedChunk();
+}
+
+let restRequested = false;
+function requestRest() {
+  if (restRequested || !window.Catalogue || typeof window.Catalogue.load !== "function") return;
+  restRequested = true;
+  window.Catalogue.load()
+    .then((all) => {
+      const before = VIDEOS.length;
+      applyCatalogue(all);
+      if (VIDEOS.length <= before || !current) return;
+      /* Everything already on screen stays where it is; the new rows are what
+         the next chunk is chosen from. */
+      relatedItems = relatedVideos(current).filter((video) => !shownOnThisPage.has(video.id));
+      renderRelatedChunk();
+    })
+    .catch(() => { /* the cards already on screen are enough */ });
 }
 
 function setupInfiniteScroll() {
@@ -1555,55 +1592,200 @@ function ensureWatchVisible() {
   if (skeleton) skeleton.hidden = true;
   const preloader = $("#preloader");
   if (preloader) preloader.classList.add("is-done");
-  if (loadError) {
-    const panel = $("#watch-error");
-    if (panel) panel.hidden = false;
-    $("#retry-watch")?.addEventListener("click", () => {
-      window.Catalogue?.clear();
-      window.location.reload();
-    }, { once: true });
+  /* The page's own content is on screen, so the shared loader is told to go —
+     it must not wait for every image on a slow connection. */
+  try { window.Preloader?.done?.(); } catch (error) { /* an overlay must never break the page */ }
+}
+
+/* "More like this" has three states and says which one it is in, instead of
+   leaving an empty area. */
+function relatedState(state) {
+  const skeleton = $("#related-skeleton");
+  const error = $("#related-error");
+  if (skeleton) skeleton.hidden = state !== "loading";
+  if (error) error.hidden = state !== "error";
+  if (state === "error") {
+    /* Under real cards the message is about MORE videos; on an empty area it
+       is about the list itself. Either way there is a way forward. */
+    const text = error && error.querySelector(".feed-error__text");
+    if (text) {
+      text.textContent = serverRelatedCards()
+        ? "Couldn't load more videos."
+        : "Couldn't load these videos.";
+    }
   }
 }
 
-ensureWatchVisible();
-applyHead(current);
+function serverRelatedCards() {
+  const grid = $("#related-grid");
+  return Boolean(grid && grid.children.length);
+}
 
-/* A video with a playable source is rendered even when the LIST failed: the
-   detail request above may have supplied the row, and refusing to render it
-   because the catalogue is unavailable is how a working video became "cannot
-   play here". Only a page that genuinely has nothing gets the not-found state. */
-if (current && (current.hasSource || !loadError)) {
+let retryWired = false;
+function wireRetry() {
+  const openAnyway = $("#open-anyway");
+  if (openAnyway) {
+    /* The address this page is already at, in its canonical form: a plain
+       browser navigation that needs no script at all. */
+    const canonical = document.querySelector('link[rel="canonical"]')?.getAttribute("href") || "";
+    openAnyway.href = canonical || `${window.location.origin}${window.location.pathname}`;
+  }
+
+  if (retryWired) return;
+  retryWired = true;
+  /* Retry asks the server again and repaints in place. It is never a reload of
+     a page that already has its player. */
+  $("#retry-watch")?.addEventListener("click", () => {
+    window.Catalogue?.clear();
+    relatedState("loading");
+    startLoading(true);
+  });
+  $("#retry-related")?.addEventListener("click", () => {
+    window.Catalogue?.clear();
+    relatedState("loading");
+    startLoading(true);
+  });
+}
+
+/* The video's own player and title, from the row the SERVER already sent. No
+   request, no waiting: on the reported bad connection this is the difference
+   between a playable page and a loader over an empty one. */
+let playerRendered = false;
+function renderVideoNow() {
+  if (!current) return;
+  if (playerRendered) return;
+  playerRendered = true;
   rememberSeen(current.id);
   renderPlayer(current);
   renderInfo(current);
   setupActions();
   syncSaveButton(savedSet().has(current.id));
-
-  // The first screen is the top twelve ranked by tags, title/caption words,
-  // duration similarity and recency. Later chunks then continue newest-first.
-  relatedItems = relatedVideos(current).slice(0, RELATED_PAGE);
-  renderRelatedChunk();
-  setupInfiniteScroll();
-} else if (servedByServer()) {
-  /* THE SERVER SAID THIS VIDEO IS PLAYABLE; WE DID NOT.
-     ---------------------------------------------------------------------
-     `current` is found by matching the address against the CACHED CATALOGUE,
-     whose ids are the database's own — numbers only. The public API does not
-     expose `source_id`, so a bot video (tg-<hex>) can never be found there.
-
-     Wiping the page to "This video is not available" in that case is how a
-     working bot video would be destroyed by its own script: the server had
-     already filled in the title, player, share links and "More like this" from
-     the row it read. So when the address names a video that the SERVER
-     resolved, leave its HTML alone; only a page the server also found nothing
-     for gets the not-found treatment. Previously this branch ran
-     unconditionally, which turned any client-side catalogue miss into a
-     visibly broken video. */
-  if (!$("#watch-player") || $(".watch__title")?.textContent.trim() === "Loading…") {
-    renderNotFound();
-  }
-} else {
-  renderNotFound();
 }
 
+let relatedWired = false;
+function renderRelatedFromCatalogue() {
+  if (!current) return;
+  const grid = $("#related-grid");
+  if (grid) {
+    /* The server's cards are replaced by the ranked list only now, once there
+       is one. Before this, they are real cards with real links and are left
+       exactly as they arrived. */
+    grid.replaceChildren();
+    grid._masonryCards = [];
+    grid._masonryColumns = null;
+    delete grid._columnHeights;
+  }
+  relatedItems = relatedVideos(current).slice(0, RELATED_PAGE);
+  relatedShown = 0;
+  shownOnThisPage.clear();
+  renderRelatedChunk();
+  if (!relatedWired) {
+    relatedWired = true;
+    setupInfiniteScroll();
+  }
+  relatedState("done");
+}
+
+/* Everything that can wait, waits here — after the page is on screen. */
+async function startLoading(isRetry) {
+  /* Every attempt starts from "not failed": a retry that works must clear the
+     message the previous attempt left. */
+  loadError = false;
+  if (isRetry) {
+    playerRendered = false;
+    relatedWired = false;
+    relatedShown = 0;
+    shownOnThisPage.clear();
+    relatedItems = [];
+  }
+
+  if (!window.Catalogue) {
+    loadError = true;
+    if (!serverRelatedCards()) relatedState("error");
+    if (!servedByServer()) { showWatchError(); renderNotFound(); }
+    return;
+  }
+
+  /* Settings are decorative and never gate anything. */
+  window.Catalogue.settings().then(applySettings).catch(() => {});
+
+  /* THE FIRST PAGE IS ALL THIS PAGE NEEDS TO BE COMPLETE: 60 rows, one cached
+     request, no D1 read of its own. */
+  let firstOk = false;
+  try {
+    const first = await window.Catalogue.first();
+    applyCatalogue(first);
+    firstOk = true;
+  } catch (error) {
+    loadError = true;
+    console.warn("Video catalogue unavailable after retries.", error);
+  }
+
+  if (firstOk) {
+    const found = findCurrent();
+    if (found) current = current ? mergeDetail(current, found) : found;
+  }
+  /* One detail request, only when this document did not carry a source. */
+  if (!current || !current.hasSource) {
+    try { await resolveDetail(); } catch (error) { /* the player reports its own reason */ }
+  }
+
+  if (current) {
+    renderVideoNow();
+    applyHead(current);
+  } else if (servedByServer()) {
+    /* THE SERVER SAID THIS VIDEO IS PLAYABLE; WE DID NOT.
+       `current` is found by matching the address against the catalogue, whose
+       ids are numeric; a bot video's address is tg-<hex>. Leaving the server's
+       own title, player and cards alone is the whole point. */
+  } else {
+    /* A page with no video in it is a 404, not a slow connection. */
+    renderNotFound();
+    if (loadError) showWatchError();
+  }
+
+  if (current && VIDEOS.length) renderRelatedFromCatalogue();
+  else if (loadError) {
+    /* The list could not be had, so even a page whose server cards are on
+       screen cannot extend them: say so, under the cards that are there. */
+    relatedState("error");
+  } else if (serverRelatedCards()) relatedState("done");
+  else relatedState("loading");
+
+  /* THE REST OF THE CATALOGUE IS NOT FETCHED HERE. "More like this" is built
+     from the first page (60 rows = several batches of cards); the remainder is
+     asked for by `requestRest` only when the visitor scrolls to the end of
+     them. A watch page no longer downloads a whole catalogue to show eight
+     related videos. */
+  if (current) hideWatchError();
+}
+
+function showWatchError() {
+  const panel = $("#watch-error");
+  if (panel) panel.hidden = false;
+}
+
+function hideWatchError() {
+  const panel = $("#watch-error");
+  if (panel) panel.hidden = true;
+}
+
+/* ---- start -------------------------------------------------------------- */
+
+ensureWatchVisible();
+wireRetry();
+infoServedByServer = servedByServer();
+applyHead(current);
+
+/* The player and the title are already in this document (the server wrote
+   them), so the page is complete before any request finishes. */
+if (current) renderVideoNow();
+else if (!servedByServer()) renderNotFound();
+
+/* The related area says what it is doing from the first frame: the server's
+   cards are shown as they are, and a shell gets a skeleton until they arrive. */
+if (serverRelatedCards()) relatedState("done");
+else if (current || servedByServer()) relatedState("loading");
+
 mountAd();
+startLoading(false);

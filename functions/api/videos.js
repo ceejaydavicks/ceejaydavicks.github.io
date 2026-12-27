@@ -53,26 +53,38 @@ const MAX_LIMIT = 100;
 const MAX_LIST_LIMIT = 500;
 const MAX_OFFSET = 100000;
 
-/* The fields a card shows. This is exactly the old CARD_COLUMNS payload, built
-   from the snapshot instead of a second query. */
+/* The fields a card shows, and nothing else. Built from the snapshot instead of
+   a second query.
+
+   EVERY EMPTY VALUE IS OMITTED. A row used to spend bytes on `"embed_type":""`
+   and `"featured":0`, which is a fifth of the payload on a catalogue where
+   most rows are a plain upload, and it is the payload a phone on a slow
+   connection has to download before it can show a card. A missing field is
+   `undefined` on the client, which is exactly what an empty one decoded to:
+   both clients already read these through `clean()` / `Boolean()`, and
+   `has_thumb` is deliberately always present because `watch.js` uses it to
+   tell a lean card row from a full detail row. */
 function cardOf(row) {
   const thumb = String(row.thumbnail_url || "");
-  return {
+  const card = {
     id: row.id,
     title: row.title,
     thumbnail_url: row.thumbnail_url,
     has_thumb: thumb && thumb !== "/assets/embed-placeholder.webp" ? 1 : 0,
-    duration: row.duration,
     duration_seconds: row.duration_seconds,
-    embed_type: row.embed_type,
-    embed_post: row.embed_post,
     views: row.views,
-    tag: row.tag,
-    tags: row.tags,
-    orientation: row.orientation,
-    featured: row.featured,
-    pinned: row.pinned
+    orientation: row.orientation
   };
+  /* Only when the seconds are missing: the clients format a duration from
+     `duration_seconds` themselves, so this is a fallback, not a field. */
+  if (!row.duration_seconds && row.duration) card.duration = row.duration;
+  if (row.embed_type) card.embed_type = row.embed_type;
+  if (row.embed_post) card.embed_post = row.embed_post;
+  if (row.tag) card.tag = row.tag;
+  if (row.tags) card.tags = row.tags;
+  if (row.featured) card.featured = row.featured;
+  if (row.pinned) card.pinned = row.pinned;
+  return card;
 }
 
 function clamp(value, fallback, min, max) {

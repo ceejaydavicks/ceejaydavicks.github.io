@@ -3089,3 +3089,20 @@
    no space of its own; a fixed social bar inside it still shows normally. */
 .ad-socialbar { width: 100%; height: 0; overflow: visible; }
 
+
+/* ---- a message with two ways out ----------------------------------------
+   The feed/related error panels now carry a sentence plus up to two actions
+   (retry on this page, and a plain link the browser follows with no script).
+   Layout only: the buttons are the site's existing .btn styles. */
+.feed-error__text {
+  margin: 0 0 0.9rem;
+  max-width: 34ch;
+  color: var(--muted, #b9b9c6);
+}
+
+.feed-error__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: center;
+}

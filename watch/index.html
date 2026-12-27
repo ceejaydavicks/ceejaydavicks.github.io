@@ -109,8 +109,15 @@
         <div class="skeleton-card"><div class="skeleton-poster"></div><div class="skeleton-line"></div></div>
       </div>
     </div>
+    <!-- Shown only when the page could not get what it needs: a clear
+         message, a retry that stays on this page, and a plain link that the
+         browser can follow with no script at all. -->
     <div class="feed-error" id="watch-error" hidden>
-      <button class="btn btn-accent" type="button" id="retry-watch">Couldn't load videos. Tap to retry</button>
+      <p class="feed-error__text">This video is taking longer to load than usual.</p>
+      <div class="feed-error__actions">
+        <button class="btn btn-accent" type="button" id="retry-watch">Tap to retry</button>
+        <a class="btn btn-ghost" id="open-anyway" href="/">Open anyway</a>
+      </div>
     </div>
     <div class="watch__player-wrap">
       <div class="video-frame watch__player" id="watch-player"></div>
@@ -146,7 +153,21 @@
     <section class="watch__related" id="related-section" aria-labelledby="related-title">
       <h2 id="related-title">More like this</h2>
 
+      <!-- The server's own related cards are the first paint. This skeleton
+           only appears when the document arrived without them, and the error
+           only when the loaded list could not be had: never an empty area. -->
+      <div class="skeleton-grid" id="related-skeleton" aria-hidden="true" hidden>
+        <div class="skeleton-card"><div class="skeleton-poster"></div><div class="skeleton-line"></div></div>
+        <div class="skeleton-card"><div class="skeleton-poster"></div><div class="skeleton-line"></div></div>
+        <div class="skeleton-card"><div class="skeleton-poster"></div><div class="skeleton-line"></div></div>
+      </div>
       <div class="grid-feed" id="related-grid"></div>
+      <div class="feed-error" id="related-error" hidden>
+        <p class="feed-error__text">Couldn't load these videos.</p>
+        <div class="feed-error__actions">
+          <button class="btn btn-accent" type="button" id="retry-related">Tap to retry</button>
+        </div>
+      </div>
       <div id="related-sentinel" aria-hidden="true"></div>
     </section>
   </main>
@@ -189,17 +210,21 @@
 
   <script type="module" src="/assets/watch.js"></script>
   <script id="preloader-guard">
-    /* The loader is created when preloader.js runs. On a page whose content is
-       already in the HTML the `load` event can have fired by then, and the
-       loader would sit over a finished page until its 8s failsafe. Hide it
-       immediately in that case. */
+    /* The loader is created by preloader.js, which owns its failsafe and its
+       timings. This only tells it "the page is ready" (the content is in the
+       HTML), so it never waits on a network request that this page does not
+       need. It deliberately has no timer of its own: a second, blind 8-second
+       hide here would hide the loader's own "this is taking longer" message. */
     (function () {
-      var preloader = document.getElementById("preloader");
-      if (!preloader) return;
-      var hide = function () { preloader.classList.add("is-done"); };
-      if (document.readyState === "complete") hide();
-      else window.addEventListener("load", hide, { once: true });
-      window.setTimeout(hide, 8000);
+      var done = function () {
+        if (window.Preloader && typeof window.Preloader.done === "function") window.Preloader.done();
+        else {
+          var preloader = document.getElementById("preloader");
+          if (preloader) preloader.classList.add("is-done");
+        }
+      };
+      if (document.readyState === "complete") done();
+      else window.addEventListener("load", done, { once: true });
     })();
   </script>
   <script>
