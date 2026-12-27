@@ -879,6 +879,10 @@ function renderPlayer(video) {
   const frame = $("#watch-player");
   if (!frame || !video) return;
 
+  /* A frame hidden by an earlier verdict is still a frame: showing the player
+     is part of rendering it. */
+  frame.hidden = false;
+
   /* The frame keeps the wide shape of the site: a wide video fills it, and a
      vertical one keeps its own ratio in the middle while the blurred poster
      fills the sides — no black bars. */
@@ -896,11 +900,26 @@ function renderPlayer(video) {
      `src` is only re-set when it differs from the source we are about to use,
      so the adopted element is not restarted needlessly. */
   const adopted = frame.querySelector("video");
-  frame.replaceChildren();
+
+  /* CLEAR THE FRAME WITHOUT DETACHING A PLAYER THAT IS ALREADY LOADING.
+     `replaceChildren()` took the server's <video> out of the document, and a
+     media element that leaves the document goes back to NETWORK_EMPTY — its
+     download is aborted. The element was therefore "adopted" only to be
+     restarted from zero (and its autoplay attempt raced that reload, which is
+     how a page ends up with a player that shows a black box and never plays).
+     The video now stays exactly where the server put it; only its siblings are
+     cleared, and the branches below that do not use it call discardPlayer(). */
+  const discardPlayer = () => {
+    if (adopted && adopted.parentNode === frame) adopted.remove();
+  };
+  Array.prototype.slice.call(frame.children).forEach((child) => {
+    if (child !== adopted) child.remove();
+  });
 
   /* A Telegram post comes first: its value is valid, then it is played by the
      widget — never by the iframe branch below, which would add autoplay. */
   if (video.embedType === "telegram" && TELEGRAM_POST_RE.test(String(video.embedPost || ""))) {
+    discardPlayer();
     renderTelegramPost(frame, video.embedPost, backdrop);
     return;
   }
@@ -908,6 +927,7 @@ function renderPlayer(video) {
   if (video.embedType === "telegram") {
     /* A stored reference that no longer validates: never guess, never build a
        script from it, just explain it. */
+    discardPlayer();
     frame.append(...(backdrop ? [backdrop] : []), makeFallback(video));
     return;
   }
@@ -919,6 +939,7 @@ function renderPlayer(video) {
   if (video.embedType === "script") {
     const spec = widgetSpecOf(video);
     if (spec) {
+      discardPlayer();
       mountEmbedFrame(frame, video, backdrop, () => {
         const iframe = document.createElement("iframe");
         iframe.srcdoc = widgetSrcdoc(spec);
@@ -941,6 +962,7 @@ function renderPlayer(video) {
   if (video.embedUrl) {
     const embed = safeUrl(video.embedUrl);
     if (embed) {
+      discardPlayer();
       mountEmbedFrame(frame, video, backdrop, () => {
         const iframe = document.createElement("iframe");
         const target = new URL(embed);
@@ -972,6 +994,7 @@ function renderPlayer(video) {
     /* Genuinely nothing to play. Report the reason honestly rather than
        blaming the browser, and only after the detail fetch in the block above
        had its chance to supply a source. */
+    discardPlayer();
     frame.append(...(backdrop ? [backdrop] : []), makeFallback(video));
     return;
   }
@@ -1010,8 +1033,24 @@ function renderPlayer(video) {
   const mount = (autoplayOnLoad) => {
     media.autoplay = autoplayOnLoad;
     /* Keep an already-loading element on the same source: re-assigning `src`
-       makes the browser discard and re-request everything it has buffered. */
-    const current = media.currentSrc || media.src || "";
+       makes the browser discard and re-request everything it has buffered.
+
+       `currentSrc` IS EMPTY UNTIL THE BROWSER HAS PICKED A SOURCE, and a
+       server-rendered player carries its URL in a <source> CHILD — which
+       leaves `media.src` empty too. Comparing only those two therefore
+       concluded "no source yet" for a player that was already streaming, and
+       assigned `src`, which DROPS the <source> child and restarts the download
+       from byte zero. On a phone that is a video that never starts: it was
+       playing (or buffering) and the first upgrade threw it away. The child is
+       consulted first now, so the element that is already loading is kept. */
+    let current = media.currentSrc || media.src || "";
+    if (!current) {
+      const child = media.querySelector("source[src]");
+      const raw = child && child.getAttribute("src");
+      if (raw) {
+        try { current = new URL(raw, window.location.href).href; } catch (error) { current = raw; }
+      }
+    }
     if (current !== sources[index]) media.src = sources[index];
     if (autoplayOnLoad) {
       const started = media.play();
@@ -1052,7 +1091,13 @@ function renderPlayer(video) {
     offerFallback();
   });
 
-  frame.append(...(backdrop ? [backdrop] : []), media, playButton);
+  /* Same reason as above: an adopted player is already a child, so it is not
+     appended a second time (which would move it and restart nothing but would
+     also reorder the backdrop). The professional order is backdrop, video,
+     button. */
+  if (backdrop) frame.insertBefore(backdrop, frame.firstChild);
+  if (adopted !== media || media.parentNode !== frame) frame.append(media);
+  frame.append(playButton);
   mount(true);
 }
 
@@ -1777,15 +1822,29 @@ wireRetry();
 infoServedByServer = servedByServer();
 applyHead(current);
 
-/* The player and the title are already in this document (the server wrote
-   them), so the page is complete before any request finishes. */
-if (current) renderVideoNow();
-else if (!servedByServer()) renderNotFound();
+/* NO VERDICT BEFORE THE DATA.
+   A page with no row yet is NOT a missing video: `watch/?v=<id>` (the shell)
+   arrives with an empty title and no source by design. Declaring it
+   "not available" here hid the player frame, and the player that startLoading
+   then built inside that frame was invisible — the page showed a title, a
+   spinner's leftovers and no video at all. startLoading makes this decision,
+   once the catalogue and the detail request have had their say. */
+
+/* THE PLAYER BELONGS TO THE SERVER UNTIL THIS PAGE HAS ITS OWN ROW.
+   ---------------------------------------------------------------------
+   The server writes the <video> and its <source> into this document, so it is
+   already loading and can already play. Upgrading it here — a few milliseconds
+   after parsing, before the browser has chosen a source — is what restarted
+   the stream: the upgrade compared an empty `currentSrc` with the real URL,
+   decided the source was missing, and re-assigned it. The upgrade now happens
+   once the page has its row (see startLoading), exactly as it used to, and the
+   player is left alone until then. */
+/* (renderNotFound is decided at the end of startLoading, never here.) */
 
 /* The related area says what it is doing from the first frame: the server's
    cards are shown as they are, and a shell gets a skeleton until they arrive. */
 if (serverRelatedCards()) relatedState("done");
-else if (current || servedByServer()) relatedState("loading");
+else relatedState("loading");
 
 mountAd();
 startLoading(false);

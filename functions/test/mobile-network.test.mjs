@@ -168,7 +168,7 @@ test("the watch page's module has no top-level await", () => {
   const source = stripModuleSyntax(read("assets/watch.js"));
   assert.doesNotThrow(() => new Function(source));
   /* And the ordered boot is still there, after the page is visible. */
-  assert.match(source, /ensureWatchVisible\(\);[\s\S]{0,1200}startLoading\(/);
+  assert.match(source, /ensureWatchVisible\(\);[\s\S]{0,4000}startLoading\(/);
 });
 
 /* ---- the request policy ------------------------------------------------ */
@@ -380,13 +380,92 @@ test("the watch page keeps the server's related cards and can retry them", () =>
   assert.match(html, /id="open-anyway"/);
 });
 
-test("the watch page's player is rendered before any request", () => {
+test("the watch page leaves the server's player alone until it has its own row", () => {
   const watch = read("assets/watch.js");
   const start = watch.indexOf("/* ---- start ---");
   const boot = watch.slice(start);
   const ensure = boot.indexOf("ensureWatchVisible();");
-  const render = boot.indexOf("renderVideoNow();");
   const load = boot.indexOf("startLoading(false);");
-  assert.ok(ensure > -1 && render > -1 && load > -1);
-  assert.ok(ensure < load && render < load, "the page is shown before the network is asked");
+  assert.ok(ensure > -1 && load > -1);
+  assert.ok(ensure < load, "the page is shown before the network is asked");
+
+  /* THE REGRESSION THIS TEST EXISTS FOR.
+     The player used to be upgraded in the boot block — milliseconds after
+     parsing, before the browser had picked a <source> — so the upgrade saw an
+     empty `currentSrc`, decided the source was missing, assigned `src` and
+     restarted the download the server had already begun. On a phone that is a
+     video that never plays. The upgrade now waits for the row. */
+  const bootBlock = boot.slice(boot.indexOf("ensureWatchVisible();"), load);
+  assert.ok(
+    !bootBlock.includes("renderVideoNow()"),
+    "the boot block must not re-mount the player before the page has its row"
+  );
+  /* It still happens — once the catalogue answered — inside startLoading. */
+  const loader = watch.slice(watch.indexOf("async function startLoading("));
+  const first = loader.indexOf("window.Catalogue.first()");
+  const render = loader.indexOf("renderVideoNow();");
+  assert.ok(first > -1 && render > -1 && first < render, "the row comes first, then the player");
 });
+
+test("the player is never detached and never re-pointed at the same source", () => {
+  const watch = read("assets/watch.js");
+  const player = watch.slice(watch.indexOf("function renderPlayer("));
+
+  /* `replaceChildren()` takes the server's <video> out of the document, and a
+     media element that leaves the document goes back to NETWORK_EMPTY — the
+     download is aborted. The frame is cleared around the player instead. */
+  assert.ok(
+    !/frame\.replaceChildren\(\)/.test(player),
+    "the server's player must not be detached from the document"
+  );
+  assert.match(player, /const discardPlayer = \(\) => \{/);
+
+  /* A server-rendered player carries its URL in a <source> CHILD, so
+     `media.src` is empty and `currentSrc` is empty until the browser chooses.
+     Both are consulted before deciding the source is wrong. */
+  assert.match(player, /media\.querySelector\("source\[src\]"\)/);
+  assert.match(player, /if \(current !== sources\[index\]\) media\.src = sources\[index\];/);
+
+  /* And it is never appended a second time (which would move it). */
+  assert.match(player, /if \(adopted !== media \|\| media\.parentNode !== frame\) frame\.append\(media\);/);
+});
+
+test("the watch page never calls a video missing before it has looked", () => {
+  const watch = read("assets/watch.js");
+  const start = watch.indexOf("/* ---- start ---");
+  const boot = watch.slice(start);
+  const load = boot.indexOf("startLoading(false);");
+  const bootBlock = boot.slice(boot.indexOf("ensureWatchVisible();"), load);
+
+  /* `/watch/?v=<id>` is the shell: no title and no source by design. The boot
+     block used to declare it "not available", which set `frame.hidden = true`,
+     and the player that the loader then built inside that frame was invisible —
+     a page with a title, a play button nowhere, and no video. The verdict
+     belongs at the END of startLoading, after the catalogue and the detail
+     request, which is where it is. */
+  assert.ok(!bootBlock.includes("renderNotFound()"), "no not-found verdict before the data");
+
+  /* And rendering the player always shows its frame, whatever an earlier
+     verdict did to it. */
+  const player = watch.slice(watch.indexOf("function renderPlayer("));
+  const head = player.slice(0, player.indexOf("const backdrop"));
+  assert.match(head, /frame\.hidden = false;/);
+
+  const loader = watch.slice(watch.indexOf("async function startLoading("));
+  assert.match(loader, /renderNotFound\(\);/, "the loader still reports a video that is gone");
+});
+
+test("the home page asks for the catalogue once and paints once", () => {
+  const html = read("index.html");
+  /* A 60-row first page followed by the whole catalogue painted the grid
+     twice — the list rebuilt under the visitor's finger — and doubled the
+     background traffic on the connection the video needed. */
+  assert.ok(!html.includes("Catalogue.first()"), "no first page on the home page");
+  const refresh = html.slice(html.indexOf("async function startRefresh()"));
+  const body = refresh.slice(0, refresh.indexOf("\n    }\n"));
+  const loads = (body.match(/window\.Catalogue\.load\(\)/g) || []).length;
+  const paints = (body.match(/paintData\(/g) || []).length;
+  assert.equal(loads, 1, "one catalogue request");
+  assert.equal(paints, 1, "one paint");
+});
+

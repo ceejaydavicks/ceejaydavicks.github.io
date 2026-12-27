@@ -2126,28 +2126,13 @@
         })
         .catch(() => { /* a missing Live chat link must not affect a single card */ });
 
-      /* THE FIRST PAGE (60 rows): enough for the first screen and the first
-         scroll, one cached request. Skipped only when a STORED catalogue is on
-         screen; the server's first-paint cards are a stopgap and are replaced
-         by the real feed as soon as it arrives. */
-      if (!(SEED && Array.isArray(SEED.videos) && SEED.videos.length)) {
-        try {
-          const first = await window.Catalogue.first();
-          paintData(first.videos);
-        } catch (error) {
-          /* A first page that failed has already used its three attempts (and
-             a 4xx/429 was not retried at all). Asking for the whole catalogue
-             now would be the same request again, so the visitor gets the retry
-             button instead of a second silent wait. */
-          loadError = true;
-          console.warn("Video catalogue unavailable:", error);
-          renderChips();
-          showFeedError();
-          return;
-        }
-      }
-
-      /* Then the rest, in the background. */
+      /* ONE REQUEST, ONE RENDER — the way this page always worked, only now
+         it does not hold the document hostage. Painting a 60-row first page and
+         then the whole catalogue painted the grid TWICE: the second paint threw
+         away every card the visitor was looking at and rebuilt the list under
+         their finger (and doubled the background traffic on the connection that
+         the video needed). The stored catalogue, when there is one, still shows
+         instantly; otherwise the server's cards stay until the real feed lands. */
       try {
         const all = await window.Catalogue.load();
         paintData(all.videos);
