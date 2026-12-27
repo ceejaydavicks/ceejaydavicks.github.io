@@ -4,29 +4,52 @@
    Loaded once per page as a classic (defer) script so both the shared nav and
    the page's own module can use it. It provides:
 
-   - the current CONTENT VERSION first (`/api/version`, never cached), then
-     every feed URL carries it as `?v=<version>`
-   - a single in-flight promise per page load: the home page, watch page and
-     shared nav no longer each fetch /api/videos and /api/settings separately
-   - an 8s per-attempt timeout with up to 3 attempts and a short backoff
-   - 24-row pages fetched in parallel, deduped by id (a stale edge-cache page
-     can never produce a duplicate card)
+   - the current CONTENT VERSION (`/api/version`, never cached), used as the
+     cache-key marker on every feed URL
+   - a single in-flight promise per page load and per stage: the home page, the
+     watch page and the shared nav share ONE first-page request and ONE full
+     request instead of each issuing their own
+   - a FIRST PAGE of 60 rows, so a page can paint and become interactive in one
+     small request while the rest of the catalogue loads behind it
+   - the last good catalogue in localStorage, used immediately on the next page
+     and refreshed in the background (stale-while-revalidate), with a size cap
+     and every storage error swallowed
+   - a 10s timeout per attempt, at most two retries with backoff, and NEVER a
+     retry on 429 / any 4xx — a rate limit is made worse, not better, by a
+     retry, and a 404 will still be a 404
    - a public detail endpoint for the playable URL, prefetchable on card hover
 
-   No video list is ever reused on a normal page load: the old sessionStorage
-   copy meant a fresh upload stayed invisible in a tab that had already loaded
-   the feed. The list is fetched from the server on every load (a cheap 304
-   when nothing changed), and because the URL carries the content version a
-   write from /admin or the Telegram bot can never be answered from an older
-   cached copy.
+   WHY THE FIRST PAGE AND THE REST ARE ONE READ
+   --------------------------------------------
+   `/api/videos?limit=60` and `/api/videos?limit=500&offset=60` are answered
+   from the SAME cached catalogue snapshot (see _lib/catalogue-cache.js): the
+   snapshot is read from D1 at most once per TTL per data centre, and each URL
+   gets its own edge entry. So splitting the list into "what a page needs to
+   open" and "the rest" adds no D1 read, no KV read and no per-card request —
+   it only changes how many bytes are needed before the first card can paint.
+
+   The list is still fetched from the server on every page load, and every feed
+   URL still carries the content version, so a write from /admin or the bot can
+   never be answered from an older cached copy.
    ========================================================================== */
 (function () {
   "use strict";
 
-  var TIMEOUT_MS = 8000;
+  /* Every data request a page makes on its own behalf. */
+  var TIMEOUT_MS = 10000;
+  /* The one detail a watch page may still need (a page served without its
+     embedded source). Deliberately longer than the list budget. */
+  var WATCH_TIMEOUT_MS = 15000;
+  /* The content version is a cache-key nicety: if it cannot be had quickly the
+     feed is requested without it rather than making the visitor wait. */
+  var VERSION_TIMEOUT_MS = 6000;
+  /* One try plus at most TWO retries. */
   var ATTEMPTS = 3;
-  var BACKOFF_MS = [200, 600];
+  var BACKOFF_MS = [400, 1200];
   var PAGE_SIZE = 24;
+  /* What a page needs to open: enough cards for the first screen, the first
+     scroll and the related list. ~18 KB of JSON instead of ~185 KB. */
+  var FIRST_PAGE = 60;
   var MAX_PAGES = 40;
   /* Prefetched detail rows are keyed by content version too, so a version
      bump (edit, delete, pin) can never be answered from a stale prefetch. */
@@ -34,12 +57,22 @@
   /* Cache-key markers the server ignores: `shape` separates response shapes
      written by older deploys, `v` is the database content version. */
   var SHAPE = "shape=nodates2";
-  /* The whole catalogue in one request. The server caps this at the snapshot
-     size, so it is one cheap read instead of a fan-out of paged requests. */
+  /* The largest page the server will answer in one go. */
   var FULL_LIMIT = 500;
   var VERSION_PATH = "/api/version";
 
-  var catalogueInflight = null;
+  /* THE LAST GOOD CATALOGUE. One key, replaced on every successful full load.
+     The cap is far above the real size (~250 KB for 683 rows) so the write is
+     skipped rather than throwing when the quota is smaller (Safari private
+     mode allows almost nothing). */
+  var STORE_KEY = "bootymansion.catalogue.v4";
+  var STORE_MAX_CHARS = 1600000;
+  var STORE_MAX_AGE_MS = 6 * 60 * 60 * 1000;
+
+  var firstResult = null;
+  var firstInflight = null;
+  var fullResult = null;
+  var fullInflight = null;
   var settingsInflight = null;
   var versionInflight = null;
   var contentVersion = "";
@@ -69,18 +102,32 @@
     return new Promise(function (resolve) { window.setTimeout(resolve, ms); });
   }
 
-  /* One GET, retried on network errors, 5xx, bad JSON or an 8s timeout.
-     4xx is retried too — a transient edge error often looks like one.
-     `cache: "no-cache"` means the browser may keep a copy but must ask before
-     using it — exactly the server's own Cache-Control, stated twice on
-     purpose. The version request is `no-store`: it must never be answered
-     from the browser's cache at all. */
+  function dedupe(rows) {
+    var seen = new Set();
+    return rows.filter(function (row) {
+      if (!row || row.id == null) return false;
+      var key = String(row.id);
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+  }
+
+  /* ONE GET, with a hard timeout, at most two retries and a short backoff.
+     A 4xx is FINAL: 429 means "slow down", and retrying a rate limit is how a
+     blocked visitor stays blocked. Only a network error, a timeout or a 5xx is
+     worth another try. `cache: "no-cache"` means the browser may keep a copy
+     but must ask before using it; the version request is `no-store`. */
   async function fetchJson(url, options) {
-    var mode = (options && options.cache) || "no-cache";
+    var opts = options || {};
+    var mode = opts.cache || "no-cache";
+    var timeout = opts.timeout || TIMEOUT_MS;
+    var attempts = Math.max(1, Math.min(opts.attempts || ATTEMPTS, ATTEMPTS));
     var lastError = null;
-    for (var attempt = 0; attempt < ATTEMPTS; attempt += 1) {
+
+    for (var attempt = 0; attempt < attempts; attempt += 1) {
       var controller = new AbortController();
-      var timer = window.setTimeout(function () { controller.abort(); }, TIMEOUT_MS);
+      var timer = window.setTimeout(function () { controller.abort(); }, timeout);
       try {
         var response = await window.fetch(url, {
           headers: { accept: "application/json" },
@@ -88,11 +135,18 @@
           cache: mode,
           signal: controller.signal
         });
-        if (!response.ok) throw new Error(url + " responded " + response.status);
+        if (!response.ok) {
+          var failure = new Error(url + " responded " + response.status);
+          failure.status = response.status;
+          throw failure;
+        }
         return await response.json();
       } catch (error) {
         lastError = error;
-        if (attempt < ATTEMPTS - 1) await delay(BACKOFF_MS[attempt] || 600);
+        var status = Number(error && error.status) || 0;
+        /* 4xx (including 429 and "limit exceeded") is never retried. */
+        if (status >= 400 && status < 500) break;
+        if (attempt < attempts - 1) await delay(BACKOFF_MS[attempt] || 1200);
       } finally {
         window.clearTimeout(timer);
       }
@@ -106,7 +160,11 @@
   function loadVersion() {
     if (contentVersion) return Promise.resolve(contentVersion);
     if (!versionInflight) {
-      versionInflight = fetchJson(VERSION_PATH, { cache: "no-store" })
+      versionInflight = fetchJson(VERSION_PATH, {
+        cache: "no-store",
+        timeout: VERSION_TIMEOUT_MS,
+        attempts: 2
+      })
         .then(function (payload) {
           var value = Number(payload && payload.version);
           contentVersion = Number.isFinite(value) && value > 0 ? String(Math.trunc(value)) : "";
@@ -138,29 +196,96 @@
     ]);
   }
 
+  /* ---- the last good catalogue (localStorage, best effort) --------------- */
+
+  function recall() {
+    try {
+      var raw = window.localStorage.getItem(STORE_KEY);
+      if (!raw) return null;
+      var data = JSON.parse(raw);
+      if (!data || !Array.isArray(data.videos) || !data.videos.length) return null;
+      if (Date.now() - Number(data.at || 0) > STORE_MAX_AGE_MS) return null;
+      return {
+        videos: data.videos,
+        total: Number(data.total) || data.videos.length,
+        version: String(data.version || ""),
+        storedAt: Number(data.at) || 0,
+        stale: true
+      };
+    } catch (error) {
+      return null;
+    }
+  }
+
+  function remember(payload) {
+    try {
+      if (!payload || !payload.videos || !payload.videos.length) return;
+      var text = JSON.stringify({
+        at: Date.now(),
+        version: String(payload.version || ""),
+        total: Number(payload.total) || payload.videos.length,
+        videos: payload.videos
+      });
+      /* Size-safe: a catalogue bigger than the budget is simply not stored —
+         the page still works, the next visit just fetches it again. */
+      if (text.length > STORE_MAX_CHARS) {
+        try { window.localStorage.removeItem(STORE_KEY); } catch (ignored) { /* nothing else to do */ }
+        return;
+      }
+      window.localStorage.setItem(STORE_KEY, text);
+    } catch (error) {
+      /* Quota, private mode, disabled storage: none of it may break a page. */
+      try { window.localStorage.removeItem(STORE_KEY); } catch (ignored) { /* nothing else to do */ }
+    }
+  }
+
+  /* ---- the first page ---------------------------------------------------- */
+
+  /* The rows a page needs to open. One request (plus the tiny version
+     request), 60 rows, and it is shared by every consumer on the page. */
+  function first() {
+    if (firstResult) return Promise.resolve(firstResult);
+    if (firstInflight) return firstInflight;
+
+    firstInflight = (async function () {
+      var version = await loadVersion();
+      var payload = await fetchJson(pageUrl(0, version, FIRST_PAGE));
+      var rows = dedupe(Array.isArray(payload && payload.videos) ? payload.videos : []);
+      var total = Number(payload && payload.total) || rows.length;
+      warmThumbnailHosts(rows);
+      firstResult = {
+        videos: rows,
+        total: total,
+        partial: rows.length < total,
+        version: version
+      };
+      return firstResult;
+    })().catch(function (error) {
+      firstInflight = null;
+      throw error;
+    });
+
+    return firstInflight;
+  }
+
+  /* ---- the whole catalogue ---------------------------------------------- */
+
   async function loadCatalogue() {
-    /* Fresh on every page load — there is no stored list to reuse.
+    /* The first page is already in flight or done on every page; the rest is
+       asked for by offset, in parallel, and merged in order. Each request is
+       answered from the same cached snapshot, so this is still one D1 read per
+       cache TTL for the whole site. */
+    var firstPage = await first();
+    var rows = firstPage.videos.slice();
+    var total = Number(firstPage.total) || rows.length;
 
-       ONE request, not one per page. The browser shuffle needs the whole
-       catalogue, and this used to fetch it 24 rows at a time: a 423-video site
-       issued 18 parallel /api/videos requests on every page view, and each one
-       ran a COUNT over the table plus a 24-row scan. The server now returns the
-       whole catalogue in a single response, so the request count is 1 + 1
-       (/api/version) instead of 18 + 1. */
-    var version = await loadVersion();
-    var first = await fetchJson(pageUrl(0, version, FULL_LIMIT));
-    var rows = Array.isArray(first && first.videos) ? first.videos.slice() : [];
-    var total = Number(first && first.total) || rows.length;
-
-    /* Only if the server truncated the response (a catalogue larger than its
-       snapshot) does a second request happen, and only for the remainder. */
-    if (first && first.hasMore && total > rows.length) {
+    if (rows.length < total) {
       var offsets = [];
       for (var offset = rows.length; offset < total && offsets.length < MAX_PAGES; offset += FULL_LIMIT) {
         offsets.push(offset);
       }
       var results = await Promise.allSettled(offsets.map(function (o) {
-        return fetchJson(pageUrl(o, version, FULL_LIMIT));
+        return fetchJson(pageUrl(o, firstPage.version, FULL_LIMIT));
       }));
       results.forEach(function (result) {
         if (result.status === "fulfilled" && Array.isArray(result.value && result.value.videos)) {
@@ -169,33 +294,46 @@
       });
     }
 
-    var seen = new Set();
-    rows = rows.filter(function (row) {
-      if (!row || row.id == null) return false;
-      var key = String(row.id);
-      if (seen.has(key)) return false;
-      seen.add(key);
-      return true;
-    });
-
+    rows = dedupe(rows);
     warmThumbnailHosts(rows);
 
-    return { videos: rows, total: total, partial: rows.length < total, version: version };
+    var catalogue = {
+      videos: rows,
+      total: total,
+      partial: rows.length < total,
+      version: firstPage.version
+    };
+    remember(catalogue);
+    return catalogue;
   }
 
   function load() {
-    if (!catalogueInflight) {
-      catalogueInflight = loadCatalogue().catch(function (error) {
-        catalogueInflight = null;
-        throw error;
-      });
+    if (fullResult) return Promise.resolve(fullResult);
+    if (!fullInflight) {
+      fullInflight = loadCatalogue()
+        .then(function (catalogue) {
+          fullResult = catalogue;
+          return catalogue;
+        })
+        .catch(function (error) {
+          fullInflight = null;
+          throw error;
+        });
     }
-    return catalogueInflight;
+    return fullInflight;
+  }
+
+  /* Whatever is already resolved, synchronously: the stored copy, the first
+     page, or the full list. Used to paint before any request finishes. */
+  function latest() {
+    if (fullResult) return fullResult;
+    if (firstResult) return firstResult;
+    return recall();
   }
 
   /* Settings are decorative; a failure must never blank the page. Fetched once
-     per page load and never kept in sessionStorage: a saved Live chat link or
-     Telegram link has to be live on the next page view, not a minute later. */
+     per page load and never kept: a saved Live chat link or Telegram link has
+     to be live on the next page view, not a minute later. */
   function settings() {
     if (!settingsInflight) {
       settingsInflight = loadVersion()
@@ -223,7 +361,11 @@
     if (details.has(key)) return details.get(key);
     var promise = loadVersion()
       .then(function (version) {
-        return fetchJson(withParams("/api/videos/" + encodeURIComponent(key), [SHAPE, versionParam(version)]));
+        return fetchJson(withParams("/api/videos/" + encodeURIComponent(key), [SHAPE, versionParam(version)]), {
+          /* The watch page is allowed a longer budget than a list: it is the
+             one request that decides whether the video plays. */
+          timeout: WATCH_TIMEOUT_MS
+        });
       })
       .then(function (payload) { return (payload && payload.video) || null; })
       .catch(function () { details.delete(key); return null; });
@@ -250,31 +392,18 @@
     return DETAIL_PREFIX + (contentVersion || "0") + "." + key;
   }
 
-  var prefetchedHtml = new Set();
-
   /* PREFETCH IS MEMORY-ONLY. IT ISSUES NO NETWORK REQUEST.
-     -------------------------------------------------------------------------
-     This used to do two network things per call:
-       - `detail(key)` — a real GET to /api/videos/<id>. The watch page already
-         has the whole catalogue in memory, so this was a request whose answer
-         was sitting right there.
-       - `<link rel="prefetch" href="/watch/?v=<id>">` — an EXTRA full HTML
-         request, and to the legacy ?v= address, which the server answers with a
-         301 first. Two requests, one of them to a URL that redirects.
-     On a phone scrolling a related list that is a request per card, which is
-     exactly the read pattern that exhausted the D1 and KV allowances.
-
-     Now it reads the catalogue it already holds and stashes the row for the
-     watch page to pick up. Zero requests, zero D1, zero KV. A miss is a no-op:
-     the watch page falls back to its own single detail request, as before. */
+     It reads the catalogue this page already holds (or is already loading)
+     and stashes the row for the watch page to pick up. Zero requests, zero
+     D1, zero KV. A miss is a no-op: the watch page falls back to its own
+     single detail request. */
   function prefetch(id) {
     var key = normaliseId(id);
     if (!key) return;
-    /* THE IN-MEMORY CATALOGUE — one limit=500 request, already in flight or
-       already resolved. `load()` returns that same promise, so awaiting it here
-       NEVER issues a request of its own; it is the one the page already made. */
-    if (!catalogueInflight) return;
-    catalogueInflight.then(function (catalogue) {
+    /* The first page is enough to warm a related card's row: waiting for the
+       whole catalogue here would mean no prefetch at all on a watch page. */
+    if (!firstResult && !firstInflight && !fullResult && !fullInflight) return;
+    (firstResult ? Promise.resolve(firstResult) : load()).then(function (catalogue) {
       var videos = (catalogue && catalogue.videos) || [];
       var video = null;
       var needle = String(key).replace(/^a/, "");
@@ -299,10 +428,14 @@
     }).catch(function () { /* a miss is a no-op; the page loads its own detail */ });
   }
 
-  /* Only in-page state: the persistent caches are gone, so there is nothing
-     stored to clear except the prefetched details. */
+  /* Drop everything this page caches so a retry really asks again. The stored
+     last-good catalogue is deliberately KEPT: it is what lets the retry paint
+     something instead of an empty page. */
   function clear() {
-    catalogueInflight = null;
+    firstResult = null;
+    firstInflight = null;
+    fullResult = null;
+    fullInflight = null;
     settingsInflight = null;
     versionInflight = null;
     contentVersion = "";
@@ -320,10 +453,9 @@
 
   /* The cards the server already wrote into the HTML, as JSON. A page that was
      rendered by a Function (see _lib/seo-page.js) puts them here, so the first
-     paint can happen before the feed request finishes: a visitor on a slow
-     connection sees real titles and posters immediately instead of a skeleton.
-     They are only ever a first paint — the feed is still fetched and replaces
-     them, so a card can never be out of date or duplicated. */
+     paint can happen before the feed request finishes. They are only ever a
+     first paint — the feed is still fetched and replaces them, so a card can
+     never be out of date or duplicated. */
   function firstPaintRows() {
     try {
       var node = document.getElementById("seo-cards");
@@ -356,7 +488,14 @@
   }
 
   window.Catalogue = {
+    /* what a page needs to open */
+    first: first,
+    /* the whole list, in the background */
     load: load,
+    /* whatever is available right now, with no waiting at all */
+    latest: latest,
+    /* the last good catalogue from the previous page load */
+    recall: recall,
     firstPaintRows: firstPaintRows,
     settings: settings,
     version: loadVersion,
@@ -365,7 +504,9 @@
     prefetch: prefetch,
     clear: clear,
     pageSize: PAGE_SIZE,
+    firstPageSize: FIRST_PAGE,
     timeout: TIMEOUT_MS,
+    watchTimeout: WATCH_TIMEOUT_MS,
     attempts: ATTEMPTS
   };
 })();
