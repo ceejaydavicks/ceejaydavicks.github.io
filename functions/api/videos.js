@@ -46,7 +46,6 @@ import { fail, methodNotAllowed, toInt } from "../_lib/http.js";
 import { validateVideoInput } from "../_lib/validate.js";
 
 const DEFAULT_LIMIT = 24;
-const MAX_LIMIT = 100;
 /* The catalogue endpoint's own ceiling. The browser asks for the whole
    catalogue in one request; this is the largest page it may ask for, and it
    matches the snapshot's row ceiling (SNAPSHOT_MAX_ROWS) so one request can
