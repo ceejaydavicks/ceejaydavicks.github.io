@@ -8,7 +8,7 @@
      - a 4xx/429 is never retried; a 5xx or a timeout is retried at most twice
      - every request has a hard timeout
      - the last good catalogue is kept and used immediately
-     - the loader reports a slow navigation instead of silently hiding
+     - the loader stays silent and its fallback (assign once, reload once) is finite
      - the watch page's related list can fail without emptying the page
 
    The browser modules are driven in a `vm` sandbox with a minimal window /
@@ -288,20 +288,13 @@ test("a broken storage never breaks the page", async () => {
   assert.equal(window.Catalogue.recall(), null);
 });
 
-/* ---- the loader never vanishes without a word --------------------------- */
+/* ---- the loader is silent, and its fallback is finite -------------------- */
 
 function preloaderDocument() {
   const overlay = makeElement("div");
-  const message = makeElement("div");
-  const messageText = makeElement("p");
-  const retry = makeElement("button");
-  const open = makeElement("a");
-  overlay.querySelector = (selector) => ({
-    "#preloader-msg": message,
-    "#preloader-msg-text": messageText,
-    "#preloader-retry": retry,
-    "#preloader-open": open
-  })[selector] || null;
+  /* The overlay has no message, no text and no buttons: any query for one of
+     the old message nodes must find nothing. */
+  overlay.querySelector = () => null;
 
   const clickHandlers = [];
   const winHandlers = {};
@@ -316,25 +309,28 @@ function preloaderDocument() {
     documentElement: makeElement("html"),
     addEventListener: (type, fn) => { if (type === "click") clickHandlers.push(fn); }
   };
-  return { overlay, message, messageText, retry, open, document, clickHandlers, winHandlers };
+  return { overlay, document, clickHandlers, winHandlers };
 }
 
-test("the loader reports a slow navigation instead of hiding silently", async () => {
+test("a stalled tap is handed to the browser silently, then reloaded once", async () => {
   const dom = preloaderDocument();
   const assigned = [];
+  let reloads = 0;
   const location = {
     href: "https://bootymansion.test/watch/61-x",
     pathname: "/watch/61-x",
     search: "",
     hash: "",
     origin: "https://bootymansion.test",
-    assign: (to) => assigned.push(to)
+    assign: (to) => assigned.push(to),
+    reload: () => { reloads += 1; }
   };
 
-  const { window } = loadScript("assets/preloader.js", { fetch: async () => ({}), document: dom.document, location, scale: 0.001 });
+  loadScript("assets/preloader.js", { fetch: async () => ({}), document: dom.document, location, scale: 0.001 });
 
-  /* A tap on an internal link: the loader shows and the navigation is the
-     browser's job. */
+  /* The loader markup itself carries no wording and no controls. */
+  assert.doesNotMatch(String(dom.overlay.innerHTML), /preloader__msg|button|<p/i);
+
   const link = Object.assign(makeElement("a"), { href: "https://bootymansion.test/watch/62-y" });
   dom.clickHandlers[0]({
     defaultPrevented: false,
@@ -342,42 +338,60 @@ test("the loader reports a slow navigation instead of hiding silently", async ()
     target: { closest: (sel) => (sel === "a[href]" ? link : null) }
   });
 
-  await new Promise((resolve) => setTimeout(resolve, 12));   // ~12s of scaled time
-  assert.equal(dom.message.hidden, false, "the 8s failsafe says something");
-  assert.match(dom.messageText.textContent, /isn't opening|taking longer/i);
-  assert.equal(dom.open.hidden, false, "and offers a way out");
-  assert.equal(dom.open.href, "https://bootymansion.test/watch/62-y");
-  assert.ok(assigned.length >= 1, "after 10s the browser is handed a plain navigation");
+  /* Nothing is said at any point: no text is written anywhere. */
+  await new Promise((resolve) => setTimeout(resolve, 9));    // ~9s of scaled time
+  assert.equal(assigned.length, 1, "after 6s the same address is handed to the browser");
   assert.equal(assigned[0], "https://bootymansion.test/watch/62-y");
+  assert.equal(reloads, 0, "no reload before the 8s that follow it");
+
+  await new Promise((resolve) => setTimeout(resolve, 10));   // past 6s + 8s
+  assert.equal(reloads, 1, "the page is reloaded once");
+
+  await new Promise((resolve) => setTimeout(resolve, 30));   // and never again
+  assert.equal(reloads, 1, "exactly one reload: the fallback is finite");
+  assert.equal(assigned.length, 1, "and no second navigation");
 });
 
-test("the loader still gets out of the way when the page did open", async () => {
+test("the loader gets out of the way when the page did open", async () => {
   const dom = preloaderDocument();
   dom.document.readyState = "complete";
-  const { window } = loadScript("assets/preloader.js", { fetch: async () => ({}), document: dom.document, scale: 0.001 });
+  loadScript("assets/preloader.js", { fetch: async () => ({}), document: dom.document, scale: 0.001 });
   await new Promise((resolve) => setTimeout(resolve, 12));
   assert.equal(dom.overlay.classList.contains("is-done"), true);
-  assert.equal(dom.message.hidden, true, "no message on a page that is simply there");
+});
+
+test("no page shows a slow-connection message, a retry or an 'open anyway'", () => {
+  const home = read("index.html");
+  const watch = read("watch/index.html");
+  const watchJs = read("assets/watch.js");
+  const preloader = read("assets/preloader.js");
+
+  for (const [name, source] of [["index.html", home], ["watch/index.html", watch], ["watch.js", watchJs], ["preloader.js", preloader]]) {
+    assert.doesNotMatch(source, /isn't opening/i, `${name} must not blame the connection`);
+    assert.doesNotMatch(source, /connection looks slow/i, `${name} must not blame the connection`);
+    assert.doesNotMatch(source, /Tap to retry/i, `${name} must not offer a retry button`);
+    assert.doesNotMatch(source, /Open anyway/i, `${name} must not offer an "open anyway" link`);
+    assert.doesNotMatch(source, /id="feed-error"|id="watch-error"|id="related-error"/, `${name} must not carry an error panel`);
+  }
 });
 
 /* ---- the watch page's related list ------------------------------------- */
 
-test("the watch page keeps the server's related cards and can retry them", () => {
+test("the watch page's related list has a skeleton and no error state", () => {
   const html = read("watch/index.html");
   /* The server's related cards are the first paint... */
   assert.match(html, /id="related-grid"/);
   /* ...a shell gets a skeleton... */
   assert.match(html, /id="related-skeleton"/);
-  /* ...and a failure gets a retry, never an empty area. */
-  assert.match(html, /id="related-error"/);
-  assert.match(html, /id="retry-related"[^>]*>Tap to retry</);
+  /* ...and a list that cannot load simply leaves the cards that are there. */
+  assert.doesNotMatch(html, /id="related-error"/);
+  assert.doesNotMatch(html, /id="retry-related"/);
 
   const watch = read("assets/watch.js");
   assert.match(watch, /function relatedState\(/);
   assert.match(watch, /serverRelatedCards\(\)/);
-  /* The error panel offers both a retry on the page and a plain link. */
-  assert.match(html, /id="retry-watch">Tap to retry</);
-  assert.match(html, /id="open-anyway"/);
+  /* relatedState only drives the skeleton now. */
+  assert.doesNotMatch(watch.slice(watch.indexOf("function relatedState("), watch.indexOf("function serverRelatedCards(")), /error/i);
 });
 
 test("the watch page leaves the server's player alone until it has its own row", () => {

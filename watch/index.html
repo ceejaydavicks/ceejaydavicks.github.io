@@ -130,16 +130,9 @@
         <div class="skeleton-card"><div class="skeleton-poster"></div><div class="skeleton-line"></div></div>
       </div>
     </div>
-    <!-- Shown only when the page could not get what it needs: a clear
-         message, a retry that stays on this page, and a plain link that the
-         browser can follow with no script at all. -->
-    <div class="feed-error" id="watch-error" hidden>
-      <p class="feed-error__text">This video is taking longer to load than usual.</p>
-      <div class="feed-error__actions">
-        <button class="btn btn-accent" type="button" id="retry-watch">Tap to retry</button>
-        <a class="btn btn-ghost" id="open-anyway" href="/">Open anyway</a>
-      </div>
-    </div>
+    <!-- NO ERROR PANEL AND NO RETRY BUTTON. A slow page is covered by the
+         loader (silently) and nothing else; the player keeps its own normal
+         behaviour for a file that genuinely fails. -->
     <div class="watch__player-wrap">
       <div class="video-frame watch__player" id="watch-player"></div>
     </div>
@@ -183,12 +176,8 @@
         <div class="skeleton-card"><div class="skeleton-poster"></div><div class="skeleton-line"></div></div>
       </div>
       <div class="grid-feed" id="related-grid"></div>
-      <div class="feed-error" id="related-error" hidden>
-        <p class="feed-error__text">Couldn't load these videos.</p>
-        <div class="feed-error__actions">
-          <button class="btn btn-accent" type="button" id="retry-related">Tap to retry</button>
-        </div>
-      </div>
+      <!-- "More like this" shows a skeleton while it loads and nothing at all
+           if it cannot: never an error panel, never a retry button. -->
       <div id="related-sentinel" aria-hidden="true"></div>
     </section>
   </main>
