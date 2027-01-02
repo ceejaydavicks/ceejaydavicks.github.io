@@ -924,6 +924,14 @@
     let mixedHome = [];
     let catalogueFeed = [];  /* Shorts / Movies page */
 
+    /* The catalogue's own TOTAL, which can be larger than the rows a first page
+       carried. `homeFeedSize` reads it, and `rebuildOrders()` runs at module
+       evaluation — so this MUST be declared here, above every use. Declared
+       further down it threw "Cannot access 'catalogueTotal' before
+       initialization" on the first line of the page's script and the whole page
+       was left as the server wrote it: no grid, no chips, no wiring. */
+    let catalogueTotal = 0;
+
     /* Halve the library for the home feed: ceil(total / 2), never fewer than
        12 (unless that is the whole library) and never more than 60. */
     function homeFeedSize(total) {
@@ -2072,11 +2080,6 @@
     }
 
     let firstDataPainted = false;
-    /* The catalogue's own TOTAL, which can be larger than the rows a first page
-       carried. The home feed's length is derived from the size of the library
-       (see homeFeedSize), so without it a 40-row first page would look like a
-       40-video site and show half the feed it should. */
-    let catalogueTotal = 0;
     let restoredFeed = false;
 
     /* Fresher rows, from the first page or from the whole catalogue. */
@@ -2130,30 +2133,46 @@
          appeared — and then rebuilt the grid in one go. Now the wait for the
          first card is one request, and its size does not depend on how many
          videos exist. */
+      /* A FILTERED VIEW NEEDS THE WHOLE LIBRARY.
+         Movies, Shorts, Library, a category chip and a search are each a filter
+         over the catalogue. Drawn from a 40-row first page, "Movies" showed
+         only the one or two movies that happened to be in those 40 rows — which
+         is exactly the "Movies page with a single video" that this fixes. So
+         the first page paints the PLAIN home feed only; a filtered view waits
+         for the full list, which is one request. */
+      const filteredView = state.view !== "home" || state.chip !== "All" || Boolean(state.query);
       let painted = false;
-      try {
-        const page = await window.Catalogue.first();
-        paintData(page.videos, page.total);
-        painted = true;
-      } catch (error) {
-        loadError = true;
-        console.warn("Video catalogue unavailable after retries.", error);
-        renderChips();
-        showFeedError();
+      if (!filteredView) {
+        try {
+          const page = await window.Catalogue.first();
+          paintData(page.videos, page.total);
+          painted = true;
+        } catch (error) {
+          loadError = true;
+          console.warn("Video catalogue unavailable after retries.", error);
+          renderChips();
+          showFeedError();
+        }
       }
 
       /* The rest, in the background and in ONE request. It replaces the grid
          only when the visitor has not started reading it yet (nothing to
          disturb); otherwise the cards on screen stay exactly where they are and
-         the fuller list is used by the next view. */
-      if (!painted) return;
+         the fuller list is used by the next view. A filtered view that was
+         never painted from the first page is painted here, whatever the scroll
+         position: leaving it empty would be worse than moving it. */
       try {
         const all = await window.Catalogue.load();
-        if (all.videos.length > PAINT_VIDEOS.length && window.scrollY < 2) {
-          paintData(all.videos, all.total);
-        }
+        const grew = all.videos.length > PAINT_VIDEOS.length;
+        if (grew && (!painted || window.scrollY < 2)) paintData(all.videos, all.total);
       } catch (error) {
-        /* The cards from the first page are already on screen: nothing to say. */
+        if (!painted) {
+          loadError = true;
+          console.warn("Video catalogue unavailable after retries.", error);
+          renderChips();
+          showFeedError();
+        }
+        /* Otherwise the cards on screen are enough: nothing to say. */
       }
     }
 
