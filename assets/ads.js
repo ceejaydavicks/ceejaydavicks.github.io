@@ -37,6 +37,40 @@
 
   /* ---- small helpers --------------------------------------------------- */
 
+  /* ======================================================================
+     0. ?ads_debug=1 — a visible, opt-in report of what each placement did
+     ----------------------------------------------------------------------
+     The three placements fail in three different places: the switch is off in
+     the database, the script is never requested, the request is refused by the
+     network, or it loads and renders nothing. Guessing between those from a
+     screenshot is impossible, so this prints the answer on the page — only for
+     a URL that asks for it. No visitor ever sees it: `ADS_DEBUG` is false
+     unless the query string says `ads_debug=1`.
+     ====================================================================== */
+  var ADS_DEBUG = /(?:\?|&)ads_debug=1(?:&|$)/.test(location.search);
+  var debugLines = {};
+  var debugPanel = null;
+
+  function renderDebug() {
+    if (!ADS_DEBUG) return;
+    try {
+      if (!debugPanel) {
+        debugPanel = document.createElement("pre");
+        debugPanel.id = "ads-debug";
+        debugPanel.setAttribute("style", "position:fixed;z-index:2147483647;left:6px;top:6px;max-width:92vw;margin:0;padding:8px 10px;border-radius:8px;background:rgba(0,0,0,.86);color:#7CFFB2;font:11px/1.45 ui-monospace,monospace;white-space:pre-wrap;pointer-events:none;");
+        (document.body || document.documentElement).appendChild(debugPanel);
+      }
+      var text = Object.keys(debugLines).map(function (key) { return key + ": " + debugLines[key]; }).join("\n");
+      debugPanel.textContent = "ads_debug\n" + text;
+    } catch (error) { /* a diagnostic must never break the page */ }
+  }
+
+  function debugSet(key, value) {
+    if (!ADS_DEBUG) return;
+    debugLines[key] = String(value);
+    renderDebug();
+  }
+
   function isHttps(value) {
     return typeof value === "string" && /^https:\/\/[^\s]+$/i.test(value.trim());
   }
@@ -130,7 +164,7 @@
   }
 
   /* Builds the network's script element from the SAVED values only. */
-  function injectScript(src, attrs, parent) {
+  function injectScript(src, attrs, parent, slot) {
     if (!isHttps(src) || !parent) return null;
     var script = document.createElement("script");
     script.src = src.trim();
@@ -143,8 +177,11 @@
     if (map.fetchpriority === "high" || map.fetchpriority === "low" || map.fetchpriority === "auto") {
       script.setAttribute("fetchpriority", map.fetchpriority);
     }
-    /* A failed ad load is ignored — it must never surface as a page error. */
-    script.addEventListener("error", function () { /* ignored on purpose */ });
+    /* A failed ad load is ignored — it must never surface as a page error.
+       The debug panel (only with ?ads_debug=1) is the one place it is said. */
+    script.addEventListener("load", function () { debugSet(slot || "ad", "script LOADED, nothing rendered yet"); });
+    script.addEventListener("error", function () { debugSet(slot || "ad", "script BLOCKED or 404 (network/adblock)"); });
+    debugSet(slot || "ad", "requested " + script.src);
     parent.appendChild(script);
     return script;
   }
@@ -155,24 +192,30 @@
      overlay it: the smart link always pops first, and the popunder takes over
      from the next tap (SiteAds.releasePopunder runs after it fires). When no
      smart link is active the gate is always open. */
-  function mountPopunder() {
-    if (window.SmartDirectLink && typeof window.SmartDirectLink.holdsFirstPop === "function"
-        && window.SmartDirectLink.holdsFirstPop()) return;
+  function mountPopunder(force) {
+    if (!force && window.SmartDirectLink && typeof window.SmartDirectLink.holdsFirstPop === "function"
+        && window.SmartDirectLink.holdsFirstPop()) {
+      debugSet("popunder", "held: the Smart direct link takes the first tap");
+      return;
+    }
     var ad = adOf("popunder");
-    if (!ad || state.popunder) return;
-    state.popunder = injectScript(ad.src, ad.attrs, document.head) || state.popunder;
+    if (!ad) { debugSet("popunder", "off in the database (or no https address saved)"); return; }
+    if (state.popunder) return;
+    state.popunder = injectScript(ad.src, ad.attrs, document.head, "popunder") || state.popunder;
   }
 
   /* ---- social bar: once, at the end of <body> --------------------------- */
   function mountSocialBar() {
     var ad = adOf("socialBar");
-    if (!ad || state.socialBar) return;
+    if (!ad) { debugSet("socialbar", "off in the database (or no https address saved)"); return; }
+    if (state.socialBar) return;
     var host = document.createElement("div");
     host.className = "ad-socialbar";
     host.setAttribute("data-ad-socialbar", "1");
     document.body.appendChild(host);
-    var script = injectScript(ad.src, ad.attrs, host);
+    var script = injectScript(ad.src, ad.attrs, host, "socialbar");
     if (!script) {
+      debugSet("socialbar", "refused: the address is not https");
       host.remove();
       return;
     }
@@ -270,12 +313,38 @@
     return true;
   }
 
+  /* THE POPUNDER'S HOLD IS BOUNDED.
+     While the Smart direct link is due to pop it takes the first tap, and the
+     popunder script is deliberately not loaded until then. But a visitor who
+     lands and does not tap a card for a while used to get NO popunder at all on
+     that page — enabled, saved, and never requested. That is the "popunder is
+     on but does nothing" report. After 8 seconds the hold is dropped so the
+     script is ready for whatever the visitor does next; a tap releases it
+     immediately, exactly as before. */
+  var POPUNDER_HOLD_MAX_MS = 8000;
+  var popunderHoldTimer = 0;
+
   function mountAds() {
-    if (state.started || !anyAdConfigured()) return;
+    if (state.started || !anyAdConfigured()) {
+      if (!anyAdConfigured()) debugSet("settings", "received, but every placement is off");
+      return;
+    }
     state.started = true;
+    debugSet("settings", "received: " + Object.keys(state.config || {}).filter(function (key) { return adOf(key); }).join(", "));
     try { mountPopunder(); } catch (error) { /* never break the page */ }
     try { mountSocialBar(); } catch (error) { /* never break the page */ }
     try { requestNative(); } catch (error) { /* never break the page */ }
+
+    var held = !state.popunder && window.SmartDirectLink &&
+      typeof window.SmartDirectLink.holdsFirstPop === "function" && window.SmartDirectLink.holdsFirstPop();
+    if (held) {
+      window.clearTimeout(popunderHoldTimer);
+      popunderHoldTimer = window.setTimeout(function () {
+        popunderHoldTimer = 0;
+        debugSet("popunder", "released after 8s without a tap");
+        try { mountPopunder(true); } catch (error) { /* never break the page */ }
+      }, POPUNDER_HOLD_MAX_MS);
+    }
   }
 
   /* ---- apply one settings payload --------------------------------------- */
@@ -315,7 +384,15 @@
     }
 
     if (next !== previous) state.started = false;
-    if (/(?:\?|&)ads_debug=1(?:&|$)/.test(location.search)) window.__adsDebug = state;
+    if (ADS_DEBUG) {
+      window.__adsDebug = state;
+      debugSet("switches", Object.keys(next).map(function (key) {
+        var ad = next[key];
+        var on = ad && ad.enabled === true;
+        var hasCode = Boolean(ad && (ad.src || ad.containerId));
+        return key + "=" + (on ? "on" : "off") + (hasCode ? "" : " (no code saved)");
+      }).join(", "));
+    }
     if (!next) return;
 
     /* Ads wait for the age gate + the page load. mountAds is idempotent, so
@@ -403,7 +480,9 @@
        waived while throttled): the held popunder loads now and starts working
        on the next tap. */
     releasePopunder: function () {
-      try { mountPopunder(); } catch (error) { /* never break the page */ }
+      window.clearTimeout(popunderHoldTimer);
+      popunderHoldTimer = 0;
+      try { mountPopunder(true); } catch (error) { /* never break the page */ }
     },
     /* True when this module has already emptied the slot (a cleared ad), so
        the page may place the slot again for its next view. */
