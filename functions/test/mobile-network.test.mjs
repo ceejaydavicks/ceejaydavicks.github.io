@@ -112,9 +112,26 @@ function loadScript(path, { fetch, scale = 0.002, document, location, storage } 
   window.sessionStorage = sessionStorage.api;
   window.setTimeout = (fn, ms) => realSetTimeout(fn, Math.max(0, Math.round((ms || 0) * scale)));
   window.clearTimeout = clearTimeout;
+  /* The real page has these; the sandbox needs them or a caller that clears a
+     timer throws where the browser would not. */
+  window.setInterval = setInterval;
+  window.clearInterval = clearInterval;
   window.fetch = fetch;
   window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
-  window.addEventListener = () => {};
+  const winHandlers = new Map();
+  window.addEventListener = (type, fn) => {
+    const list = winHandlers.get(type) || [];
+    list.push(fn);
+    winHandlers.set(type, list);
+  };
+  /* The browser's idle queue is captured instead of simulated: a test decides
+     when the page becomes idle. */
+  const idleCallbacks = [];
+  window.requestIdleCallback = (fn, options) => {
+    idleCallbacks.push({ fn, options });
+    return idleCallbacks.length;
+  };
+  window.cancelIdleCallback = () => {};
   window.requestAnimationFrame = (fn) => realSetTimeout(fn, 0);
   window.crypto = { getRandomValues: (arr) => { arr[0] = 7; return arr; } };
   window.performance = { getEntriesByType: () => [] };
@@ -147,7 +164,7 @@ function loadScript(path, { fetch, scale = 0.002, document, location, storage } 
   sandbox.globalThis = sandbox;
   vm.createContext(sandbox);
   vm.runInContext(read(path), sandbox, { filename: path });
-  return { window, sandbox, localStorage, sessionStorage, timers, storage: { local: localStorage, session: sessionStorage } };
+  return { window, sandbox, localStorage, sessionStorage, timers, winHandlers, idleCallbacks, storage: { local: localStorage, session: sessionStorage } };
 }
 
 /* ---- no page may wait for the catalogue -------------------------------- */
@@ -286,6 +303,56 @@ test("a broken storage never breaks the page", async () => {
   const all = await window.Catalogue.load();
   assert.equal(all.videos.length, 60);
   assert.equal(window.Catalogue.recall(), null);
+});
+
+/* ---- ads never touch the critical path ---------------------------------- */
+
+test("no ad script is requested until the page has loaded and gone idle", async () => {
+  const injected = [];
+  const document = {
+    readyState: "complete",
+    head: makeElement("head"),
+    body: Object.assign(makeElement("body"), { prepend() {}, scrollHeight: 1 }),
+    createElement: (tag) => {
+      const element = makeElement(tag);
+      if (tag === "script") injected.push(element);
+      return element;
+    },
+    getElementById: () => null,
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    addEventListener: () => {},
+    documentElement: makeElement("html")
+  };
+  const src = "https://placeholder.bootymansion.com/ads/";
+  const fetch = async () => ({
+    ok: true,
+    json: async () => ({
+      settings: {
+        ads: {
+          popunder: { enabled: true, src: src + "popunder.js", attrs: {} },
+          socialBar: { enabled: true, src: src + "social-bar.js", attrs: {} },
+          nativeBanner: { enabled: false, src: "", attrs: {} }
+        }
+      }
+    })
+  });
+
+  const { idleCallbacks } = loadScript("assets/ads.js", { fetch, document });
+  await new Promise((resolve) => setTimeout(resolve, 40));
+
+  /* The settings have arrived and the page is loaded, but the browser has not
+     been idle yet: NOT ONE ad request has been made. */
+  assert.equal(injected.length, 0, "an ad must not be requested while the page is still busy");
+  assert.ok(idleCallbacks.length >= 1, "the mount is parked on the browser's idle queue");
+
+  idleCallbacks[0].fn();
+  const sources = injected.map((script) => String(script.src));
+  assert.ok(sources.includes(src + "popunder.js"), "the popunder loads once the page is idle");
+  assert.ok(sources.includes(src + "social-bar.js"), "and so does the social bar");
+  for (const script of injected) {
+    assert.equal(script.async, true, "every ad script is async: none of them may block");
+  }
 });
 
 /* ---- the loader is silent, and its fallback is finite -------------------- */
