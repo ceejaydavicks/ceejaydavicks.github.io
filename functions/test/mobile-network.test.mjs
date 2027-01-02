@@ -358,6 +358,101 @@ test("no ad script is requested until the page has loaded and gone idle", async 
   }
 });
 
+test("an enabled popunder still loads when the smart link holds the first pop", async () => {
+  const injected = [];
+  const document = {
+    readyState: "complete",
+    head: makeElement("head"),
+    body: Object.assign(makeElement("body"), { prepend() {}, scrollHeight: 1 }),
+    createElement: (tag) => {
+      const element = makeElement(tag);
+      if (tag === "script") injected.push(element);
+      return element;
+    },
+    getElementById: () => null,
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    addEventListener: () => {},
+    documentElement: makeElement("html")
+  };
+  const fetch = async () => ({
+    ok: true,
+    json: async () => ({
+      settings: {
+        ads: {
+          popunder: { enabled: true, src: "https://placeholder.bootymansion.com/ads/popunder.js", attrs: {} },
+          socialBar: { enabled: true, src: "https://placeholder.bootymansion.com/ads/social-bar.js", attrs: {} }
+        }
+      }
+    })
+  });
+
+  const { window, idleCallbacks } = loadScript("assets/ads.js", { fetch, document });
+  /* The Smart direct link is due to pop, so it holds the first tap. */
+  window.SmartDirectLink = { holdsFirstPop: () => true, apply() {} };
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  idleCallbacks.forEach((entry) => entry.fn());
+
+  const sources = () => injected.map((script) => String(script.src));
+  assert.ok(sources().includes("https://placeholder.bootymansion.com/ads/social-bar.js"), "the social bar never waits for a tap");
+  assert.ok(!sources().includes("https://placeholder.bootymansion.com/ads/popunder.js"), "the popunder is held for the first tap");
+
+  /* A page nobody taps must not go without a popunder: after the bounded hold
+     it is requested anyway. */
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  assert.ok(sources().includes("https://placeholder.bootymansion.com/ads/popunder.js"),
+    "after the hold expires the popunder loads without any tap");
+});
+
+test("?ads_debug=1 says what each placement did; a normal visit says nothing", async () => {
+  const makeDocument = () => {
+    const created = [];
+    const document = {
+      readyState: "complete",
+      head: makeElement("head"),
+      body: Object.assign(makeElement("body"), { appendChild(node) { created.push(node); } }),
+      createElement: (tag) => { const element = makeElement(tag); created.push(element); return element; },
+      getElementById: () => null,
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      addEventListener: () => {},
+      documentElement: Object.assign(makeElement("html"), { appendChild(node) { created.push(node); } })
+    };
+    return { document, created };
+  };
+  const payload = {
+    ok: true,
+    json: async () => ({ settings: { ads: {
+      popunder: { enabled: true, src: "https://placeholder.bootymansion.com/ads/popunder.js", attrs: {} },
+      socialBar: { enabled: false, src: "", attrs: {} }
+    } } })
+  };
+
+  const plain = makeDocument();
+  const first = loadScript("assets/ads.js", { fetch: async () => payload, document: plain.document });
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  first.idleCallbacks.forEach((entry) => entry.fn());
+  assert.ok(!plain.created.some((node) => node.id === "ads-debug"), "a normal visit gets no panel");
+
+  const debugUrl = (() => {
+    const dom = makeDocument();
+    return { dom };
+  })();
+  const location = {
+    href: "https://bootymansion.test/?ads_debug=1",
+    pathname: "/",
+    search: "?ads_debug=1",
+    hash: "",
+    origin: "https://bootymansion.test",
+    assign() {}
+  };
+  loadScript("assets/ads.js", { fetch: async () => payload, document: debugUrl.dom.document, location });
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  const panel = debugUrl.dom.created.find((node) => node.id === "ads-debug");
+  assert.ok(panel, "?ads_debug=1 creates the panel");
+  assert.match(String(panel.textContent), /popunder/i, "and it names the placements");
+});
+
 /* ---- the loader is silent, and its fallback is finite -------------------- */
 
 function preloaderDocument() {
