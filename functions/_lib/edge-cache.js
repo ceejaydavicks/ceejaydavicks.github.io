@@ -132,6 +132,21 @@ export async function cachedJson(request, { cacheControl, make }) {
   return result;
 }
 
+/* Drops ONE cached public response, by absolute URL. Used when a save must be
+   visible immediately: the settings entry is keyed by the bare URL (no version
+   in it), so nothing else would remove it before its s-maxage ran out. Costs
+   one cache write per save and nothing at all per page view. */
+export async function purgeCacheEntry(url) {
+  const cache = cacheApi();
+  if (!cache) return false;
+  try {
+    return await cache.delete(new Request(String(url), { method: "GET" }));
+  } catch (error) {
+    /* A cache that refuses the delete must never fail the save. */
+    return false;
+  }
+}
+
 /* Kept for any caller that needs a plain "make and maybe store" helper. */
 export async function cachedResponse(request, make) {
   const cache = cacheApi();

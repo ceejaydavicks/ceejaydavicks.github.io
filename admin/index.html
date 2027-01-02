@@ -782,7 +782,7 @@
                 <input id="smart-direct-minutes" type="number" min="0" max="525600" step="1" value="0">
                 <p class="hint">How to use it: with <code>0</code> the Smart direct link opens on the first video tap of <em>every</em> page, so the Popunder gets fewer turns. With <code>1</code> or more the link opens at most once every N minutes, and in between the Popunder works normally — <code>1</code> is a good choice when both are active.</p>
               </div>
-              <p class="ad-status" id="smart-direct-status" data-ad-status>Nothing set, feature is off</p>
+              <p class="ad-status" id="smart-direct-status" data-ad-status>Nothing set, ad is off</p>
               <div class="ad-actions">
                 <button class="btn btn--small" type="button" id="smart-direct-save">Save</button>
                 <button class="btn btn-ghost btn--small" type="button" id="smart-direct-clear">Clear</button>
@@ -2675,11 +2675,40 @@
       return kept.join(", ");
     }
 
-    function adStatusText(ad) {
-      if (!ad || !ad.src) return "Nothing set, ad is off";
+    /* The three states the panel must show, from what the SERVER stored — never
+       from what was typed:
+         "Active: <address>"      the switch is on and the code runs
+         "Off (code saved)"       the code is kept but the switch is off
+         "Nothing set, ad is off" there is no address at all
+       `src` is the field name for an ad; the Smart direct link passes its url
+       in the same shape, so all four switches read the same way. */
+    function switchStatusText(ad, emptyText) {
+      const src = ad && typeof ad.src === "string" ? ad.src : "";
+      if (!src) return emptyText;
+      if (ad.enabled !== true) return "Off (code saved)";
       const details = adDetails(ad);
-      const where = ad.enabled ? "enabled" : "saved but disabled";
-      return `Detected script: ${ad.src}${details ? ` (${details})` : ""} — ${where}`;
+      return `Active: ${src}${details ? ` (${details})` : ""}`;
+    }
+
+    function adStatusText(ad) {
+      return switchStatusText(ad, "Nothing set, ad is off");
+    }
+
+    /* Draws one status line, optionally with a short "· Saved" confirmation
+       that clears itself. A newer draw on the same line always wins. */
+    let statusDraws = 0;
+    function drawStatus(status, text, ok, flash) {
+      if (!status) return;
+      const token = String(++statusDraws);
+      status.dataset.draw = token;
+      status.replaceChildren(document.createTextNode(flash ? `${text} · ${flash}` : text));
+      status.classList.toggle("is-ok", Boolean(ok));
+      status.classList.remove("is-error");
+      if (!flash) return;
+      window.setTimeout(() => {
+        if (status.dataset.draw !== token) return;
+        status.replaceChildren(document.createTextNode(text));
+      }, 2500);
     }
 
     function fillAds(ads) {
@@ -2688,15 +2717,8 @@
         const ad = placements[slot] || {};
         const status = $(field.status);
         const enabled = $(field.enabled);
-        if (status) {
-          status.replaceChildren();
-          // A caret container keeps the URL readable without pasting any markup.
-          const label = document.createElement("span");
-          label.textContent = adStatusText(ad);
-          status.appendChild(label);
-          status.classList.toggle("is-ok", Boolean(ad.enabled && ad.src));
-          status.classList.remove("is-error");
-        }
+        // Plain text only: a saved address is never re-displayed as markup.
+        drawStatus(status, adStatusText(ad), ad.enabled && ad.src);
         if (enabled) enabled.checked = Boolean(ad.enabled);
         // An empty box: the snippet is never re-displayed as HTML.
         const box = $(field.code);
@@ -2705,8 +2727,15 @@
     }
 
     /* One placement at a time: the shared Save button does not touch these, so
-       a bad snippet in one box can never block the others. */
-    async function saveAdSlot(slot, { clear = false, quiet = false } = {}) {
+       a bad snippet in one box can never block the others.
+
+       THE CODE BOX IS NEVER REFILLED with the saved snippet (it is not echoed
+       back as markup), so an untouched box is EMPTY. Sending that empty box
+       would be read by the server as "clear this ad" and would wipe the very
+       code the Enabled switch is meant to keep. Only an edited box — or Clear
+       — carries a `code` at all; everything else is a flag-only save, so
+       unticking then ticking brings the same address straight back. */
+    async function saveAdSlot(slot, { clear = false, auto = false } = {}) {
       const field = AD_FIELDS[slot];
       if (!field) return;
       const status = $(field.status);
@@ -2721,27 +2750,25 @@
         status.textContent = clear ? "Clearing…" : "Saving…";
       }
       if (button) button.disabled = true;
+      /* One write at a time per switch: a fast tick-then-untick must not land
+         out of order and leave the server disagreeing with the checkbox. */
+      if (toggle) toggle.disabled = true;
 
-      const body = { ads: {} };
-      body.ads[slot] = clear
+      const edited = Boolean(box && box.dataset.dirty);
+      const entry = clear
         ? { code: "", enabled: false }
-        : { code: box ? box.value : "", enabled: Boolean(toggle && toggle.checked) };
+        : { enabled: Boolean(toggle && toggle.checked) };
+      if (!clear && edited) entry.code = box.value;
 
       try {
-        const data = await api("/api/settings", { method: "PUT", body });
+        const data = await api("/api/settings", { method: "PUT", body: { ads: { [slot]: entry } } });
         state.settings = data.settings || state.settings;
-        if (clear && box) { box.value = ""; box.dataset.dirty = ""; }
-        if (!clear && box) box.dataset.dirty = "";
+        if (box) { if (clear) box.value = ""; box.dataset.dirty = ""; }
         fillAds(state.settings && state.settings.ads);
         const ad = ((state.settings || {}).ads || {})[slot] || {};
-        if (status) {
-          /* The saved address, written as clearly as the panel's own text. */
-          status.replaceChildren();
-          status.appendChild(document.createTextNode(adStatusText(ad)));
-          status.classList.toggle("is-ok", Boolean(ad.enabled && ad.src));
-          status.classList.remove("is-error");
-        }
-        if (!quiet) toast(clear ? "Ad cleared" : "Ad saved");
+        /* The saved address, written as clearly as the panel's own text. */
+        drawStatus(status, adStatusText(ad), ad.enabled && ad.src, auto ? "Saved" : "");
+        if (!auto) toast(clear ? "Ad cleared" : "Ad saved");
       } catch (error) {
         if (status) {
           status.textContent = error.message || "Could not save that ad code.";
@@ -2755,12 +2782,16 @@
         if (error.message !== "Unauthorized") toast(error.message, true);
       } finally {
         if (button) button.disabled = false;
+        if (toggle) toggle.disabled = false;
       }
     }
 
     Object.entries(AD_FIELDS).forEach(([slot, field]) => {
       const box = $(field.code);
       if (box) box.addEventListener("input", () => { box.dataset.dirty = "1"; });
+      /* Ticking or unticking saves that one placement immediately: no second
+         button, and no effect on the other three. */
+      $(field.enabled)?.addEventListener("change", () => saveAdSlot(slot, { auto: true }));
       document.querySelector(`[data-ad-save="${slot}"]`)?.addEventListener("click", () => saveAdSlot(slot));
       document.querySelector(`[data-ad-clear="${slot}"]`)?.addEventListener("click", () => saveAdSlot(slot, { clear: true }));
     });
@@ -2768,12 +2799,12 @@
     /* ---------------------------------------------------------------- */
     /* smart direct link                                                */
     /* ---------------------------------------------------------------- */
-    /* The status line names what the SERVER stored: "Active: <url>" while the
-       feature is on, "Nothing set, feature is off" otherwise. */
+    /* The status line names what the SERVER stored, in the same three states
+       as the three ad cards: "Active: <url>", "Off (code saved)" while the
+       address is kept but the switch is off, "Nothing set, ad is off". */
     function smartLinkStatus(link) {
-      return link && link.enabled && link.url
-        ? `Active: ${link.url}`
-        : "Nothing set, feature is off";
+      const data = link && typeof link === "object" ? link : {};
+      return switchStatusText({ enabled: data.enabled, src: data.url }, "Nothing set, ad is off");
     }
 
     function fillSmartLink(link) {
@@ -2782,11 +2813,7 @@
       const box = $("#smart-direct-url");
       const toggle = $("#smart-direct-enabled");
       const minutes = $("#smart-direct-minutes");
-      if (status) {
-        status.textContent = smartLinkStatus(data);
-        status.classList.toggle("is-ok", Boolean(data.enabled && data.url));
-        status.classList.remove("is-error");
-      }
+      drawStatus(status, smartLinkStatus(data), data.enabled && data.url);
       if (toggle) toggle.checked = Boolean(data.enabled);
       /* A saved address is shown back as plain input text (never markup), so
          it can be changed at any time. */
@@ -2796,7 +2823,7 @@
       }
     }
 
-    async function saveSmartLink({ clear = false } = {}) {
+    async function saveSmartLink({ clear = false, auto = false } = {}) {
       const status = $("#smart-direct-status");
       const box = $("#smart-direct-url");
       const toggle = $("#smart-direct-enabled");
@@ -2807,6 +2834,7 @@
         status.textContent = clear ? "Clearing…" : "Saving…";
       }
       if (button) button.disabled = true;
+      if (toggle) toggle.disabled = true;
       const body = {
         smartLinkUrl: clear ? "" : (box ? box.value.trim() : ""),
         smartLinkEnabled: clear ? false : Boolean(toggle && toggle.checked),
@@ -2818,7 +2846,12 @@
         if (box) box.dataset.dirty = "";
         if (minutes) minutes.dataset.dirty = "";
         fillSmartLink(state.settings && state.settings.smartLink);
-        toast(clear ? "Smart direct link cleared" : "Smart direct link saved");
+        if (auto) {
+          const stored = (state.settings && state.settings.smartLink) || {};
+          drawStatus($("#smart-direct-status"), smartLinkStatus(stored), stored.enabled && stored.url, "Saved");
+        } else {
+          toast(clear ? "Smart direct link cleared" : "Smart direct link saved");
+        }
       } catch (error) {
         if (status) {
           status.textContent = error.message || "Could not save the Smart direct link.";
@@ -2831,6 +2864,7 @@
         if (error.message !== "Unauthorized") toast(error.message, true);
       } finally {
         if (button) button.disabled = false;
+        if (toggle) toggle.disabled = false;
       }
     }
 
@@ -2838,6 +2872,7 @@
       const box = $(selector);
       if (box) box.addEventListener("input", () => { box.dataset.dirty = "1"; });
     });
+    $("#smart-direct-enabled")?.addEventListener("change", () => saveSmartLink({ auto: true }));
     $("#smart-direct-save")?.addEventListener("click", () => saveSmartLink());
     $("#smart-direct-clear")?.addEventListener("click", () => saveSmartLink({ clear: true }));
 
@@ -3209,11 +3244,16 @@
             siteDescription: $("#site-description").value.trim(),
             categoryDescriptions: collectCategoryDescriptions(),
             /* The Live chat link and the three ad placements have their own
-               Save/Clear buttons, so this one never overwrites them. The
-               Smart direct link rides along, so the big Save button saves
-               everything the panel shows (its own Save/Clear buttons keep
-               working too). */
+               Save/Clear buttons, so this one never overwrites their CODE.
+               Their four switches ride along as flags only, so the big Save
+               button can never lose a tick that the per-card auto-save has
+               not sent yet — and never wipes a saved snippet either. */
             camGirlsUrl: $("#cam-girls-url").value.trim(),
+            ads: {
+              popunder: { enabled: Boolean($("#popunder-enabled") && $("#popunder-enabled").checked) },
+              socialBar: { enabled: Boolean($("#socialbar-enabled") && $("#socialbar-enabled").checked) },
+              nativeBanner: { enabled: Boolean($("#native-enabled") && $("#native-enabled").checked) }
+            },
             smartLinkUrl: $("#smart-direct-url") ? $("#smart-direct-url").value.trim() : "",
             smartLinkEnabled: $("#smart-direct-enabled") ? Boolean($("#smart-direct-enabled").checked) : false,
             smartLinkMinutes: $("#smart-direct-minutes") ? Number($("#smart-direct-minutes").value) || 0 : 0

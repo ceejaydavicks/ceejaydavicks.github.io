@@ -57,7 +57,26 @@ replaced. Saving writes straight to D1, so the change is on the site at once.
 Telegram bot is also forgotten by the catalogue sync, so it does not come back.
 
 The **Settings** tab edits the site name, the Telegram link, the bot feed URL
-and the three ad slots.
+and the four ad placements (Popunder, Social bar, Native banner and the Smart
+direct link).
+
+Each placement has its own **Enabled** switch, and the switch and the code are
+kept apart:
+
+- Ticking or unticking a switch saves it **on its own**, immediately — no second
+  button, no effect on the other three. The status line under the card says
+  what the server has: `Active: <address>`, `Off (code saved)` or
+  `Nothing set, ad is off`.
+- **Off never deletes the code.** The server only publishes a placement while
+  its switch is on, so a disabled ad's address never reaches the browser; the
+  snippet stays in D1, and ticking the switch again brings the same address
+  back with nothing re-pasted. **Clear** is the button that removes it.
+- The public page checks the switch as well as the address, so it is a second
+  safeguard rather than the only one. A save also drops the settings entry at
+  the edge, so it is visible on the next page load (`assets/ads.js` keeps a
+  copy of the settings for at most ten seconds per tab, which is the only
+  remaining delay). A script that is already running on an open page stops
+  when that page is reloaded.
 
 ### The featured video
 

@@ -27,7 +27,12 @@
 
   var NATIVE_MIN_HEIGHT = 250;
   var NATIVE_RENDER_WAIT = 5000;
-  var SETTINGS_TTL_MS = 60000;
+  /* Ten seconds, not a minute: a switch the admin flips must never be held
+     back by a copy this tab made earlier. The server drops its own edge entry
+     the moment a save lands (functions/api/settings.js), and the response is
+     `no-cache` with an ETag, so a re-read inside this window is usually a 304
+     rather than a fresh body. Every new page load revalidates. */
+  var SETTINGS_TTL_MS = 10000;
   var SETTINGS_KEY = "bootymansion.adsettings.v1";
 
   /* ---- small helpers --------------------------------------------------- */
