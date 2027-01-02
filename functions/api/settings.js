@@ -6,6 +6,14 @@
    Telegram link, the Live chat link, the Smart direct link and the three ad
    placements. Nothing else from the admin panel is ever returned here.
 
+   EACH AD OBEYS ITS OWN SWITCH. publicSettings() publishes an ad (or the Smart
+   direct link) only while it is enabled AND has a saved https address; a
+   disabled ad is sent as `{enabled:false, src:"", attrs:{}}` — the code stays
+   in the database for the admin, but its address never leaves the server. A
+   PUT that carries only `enabled` for a slot (the panel's checkbox) changes
+   the switch and leaves the saved code alone, so ticking it again brings the
+   same address straight back.
+
    The page descriptions (the home page introduction and one optional
    introduction per category) are edited in the same panel and saved through
    the same PUT, but they are NOT part of the public settings payload: they are
@@ -31,7 +39,7 @@ import {
   writeSettings
 } from "../_lib/db.js";
 import { readCatalogueSnapshot, SETTINGS_ONLY } from "../_lib/catalogue-cache.js";
-import { cachedJson, SETTINGS_CACHE } from "../_lib/edge-cache.js";
+import { cachedJson, purgeCacheEntry, SETTINGS_CACHE } from "../_lib/edge-cache.js";
 import { cleanText, fail, safeHttpUrl } from "../_lib/http.js";
 import { parseAdSnippet } from "../_lib/ad-code.js";
 
@@ -285,11 +293,28 @@ export async function onRequestPut({ request, env }) {
   }
 
   await ensureSchema(env);
-  /* A site name, Telegram link, Live chat link or ad change is page content,
-     so the public feeds' cache key moves with it. */
-  await bumpCatalogueVersion(env);
   let settings = await writeSettings(env, patch);
   if (Object.keys(ads).length) settings = await writeAdSettings(env, ads);
+
+  /* A site name, Telegram link, Live chat link or ad change is page content,
+     so the public feeds' cache key moves with it.
+
+     The bump runs AFTER the writes: bumping first left a window in which a
+     concurrent read could fill the new version's snapshot with the OLD row.
+
+     The version makes every `/api/…?v=<version>` copy unreachable, but
+     `/api/settings` is fetched by the page's own scripts WITHOUT a version
+     (assets/ads.js, assets/site-nav-chat.js), so its edge entry would keep
+     answering for up to 30 seconds with the settings from before the save —
+     which is how a disabled ad stayed disabled-looking in the panel and live
+     on the site. It is dropped here by name, so a save is visible on the next
+     page load. One cache write per save; nothing per page view. */
+  await bumpCatalogueVersion(env);
+  try {
+    await purgeCacheEntry(new URL("/api/settings", new URL(request.url).origin).href);
+  } catch (error) {
+    /* Best effort: the 30-second s-maxage is the backstop. */
+  }
 
   if (siteDescription !== undefined || categoryDescriptions) {
     await writeDescriptions(env, { siteDescription, categoryDescriptions });

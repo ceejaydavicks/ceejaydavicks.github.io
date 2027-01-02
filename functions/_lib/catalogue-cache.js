@@ -357,7 +357,7 @@ async function readSettingsMap(env) {
 
 /* The public settings shape, built from the map with the same defaults
    readSettings() uses. Kept next to the map read so the two cannot drift. */
-function settingsFromMap(map) {
+export function settingsFromMap(map) {
   const value = (key, fallback = "") => (map[key] == null ? fallback : map[key]);
   const parseAttrs = (raw) => {
     try {
@@ -372,6 +372,15 @@ function settingsFromMap(map) {
     telegramUrl: value("telegram_url"),
     camGirlsUrl: value("cam_girls_url"),
     botFeedUrl: value("bot_feed_url"),
+    /* The Smart direct link is one of the four ad switches. It was missing
+       from this map, so publicSettings() read it as undefined and published
+       "disabled" no matter what the admin saved: turning it on did nothing on
+       the public site. It is built here exactly as readSettings() builds it. */
+    smartLink: {
+      enabled: value("smart_direct_enabled") === "1",
+      url: value("smart_direct_url"),
+      minutes: Math.max(0, Number.parseInt(value("smart_direct_minutes", "0"), 10) || 0)
+    },
     ads: {
       popunder: {
         enabled: value("ad_popunder_enabled") === "1",
