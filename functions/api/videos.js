@@ -49,8 +49,14 @@ const DEFAULT_LIMIT = 24;
 const MAX_LIMIT = 100;
 /* The catalogue endpoint's own ceiling. The browser asks for the whole
    catalogue in one request; this is the largest page it may ask for, and it
-   matches the snapshot's row ceiling so one request can always serve it. */
-const MAX_LIST_LIMIT = 500;
+   matches the snapshot's row ceiling (SNAPSHOT_MAX_ROWS) so one request can
+   always serve it.
+
+   It used to be 500, so a catalogue of 781 rows took THREE round trips before
+   the home page had its list — and every upload pushed that boundary closer.
+   One request is one round trip on a phone, whatever the catalogue size, and
+   the ceiling still keeps the body inside the edge cache's per-key limit. */
+const MAX_LIST_LIMIT = 1500;
 const MAX_OFFSET = 100000;
 
 /* The fields a card shows, and nothing else. Built from the snapshot instead of

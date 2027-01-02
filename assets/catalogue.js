@@ -48,8 +48,10 @@
   var BACKOFF_MS = [400, 1200];
   var PAGE_SIZE = 24;
   /* What a page needs to open: enough cards for the first screen, the first
-     scroll and the related list. ~18 KB of JSON instead of ~185 KB. */
-  var FIRST_PAGE = 60;
+     scroll and the related list (~13 KB instead of ~250 KB for the full list).
+     Forty is also what the server is asked for on a cold page, so the first
+     cards never wait for a second request. */
+  var FIRST_PAGE = 40;
   var MAX_PAGES = 40;
   /* Prefetched detail rows are keyed by content version too, so a version
      bump (edit, delete, pin) can never be answered from a stale prefetch. */
@@ -57,8 +59,10 @@
   /* Cache-key markers the server ignores: `shape` separates response shapes
      written by older deploys, `v` is the database content version. */
   var SHAPE = "shape=nodates2";
-  /* The largest page the server will answer in one go. */
-  var FULL_LIMIT = 500;
+  /* The largest page the server will answer in one go (its own ceiling is the
+     same number). One request for the rest of the catalogue, not two or three:
+     the count of requests no longer grows with every upload. */
+  var FULL_LIMIT = 1500;
   var VERSION_PATH = "/api/version";
 
   /* THE LAST GOOD CATALOGUE. One key, replaced on every successful full load.

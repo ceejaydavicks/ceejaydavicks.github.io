@@ -195,7 +195,10 @@ test("every data request has a hard timeout, and the policy is the documented on
   assert.match(source, /var TIMEOUT_MS = 10000;/);
   assert.match(source, /var WATCH_TIMEOUT_MS = 15000;/);
   assert.match(source, /var ATTEMPTS = 3;/);           // one try + two retries
-  assert.match(source, /var FIRST_PAGE = 60;/);
+  assert.match(source, /var FIRST_PAGE = 40;/);
+  /* One request for the rest, whatever the catalogue size: the count of round
+     trips must not grow with every upload (it used to be one per 500 rows). */
+  assert.match(source, /var FULL_LIMIT = 1500;/);
   assert.match(source, /var STORE_MAX_CHARS = 1600000;/);
 });
 
@@ -221,17 +224,17 @@ test("the catalogue is asked for in a first page, then the rest", async () => {
   const catalogue = window.Catalogue;
 
   const first = await catalogue.first();
-  assert.equal(first.videos.length, 60);
+  assert.equal(first.videos.length, 40);
   const listRequests = urls.filter((u) => u.includes("/api/videos"));
   assert.equal(listRequests.length, 1, "one request is enough for a first page");
-  assert.match(listRequests[0], /limit=60/);
+  assert.match(listRequests[0], /limit=40/);
   assert.match(listRequests[0], /offset=0/);
 
   const all = await catalogue.load();
   assert.equal(all.videos.length, 130);
   assert.equal(new Set(all.videos.map((v) => v.id)).size, 130, "no duplicates");
   /* The first page is not asked for twice. */
-  assert.equal(urls.filter((u) => /limit=60&/.test(u) || /limit=60$/.test(u)).length, 1);
+  assert.equal(urls.filter((u) => /limit=40&/.test(u) || /limit=40$/.test(u)).length, 1);
 
   /* And it is kept for the next page (same browser storage, new page). */
   const again = loadScript("assets/catalogue.js", { fetch: async () => { throw new Error("offline"); }, storage });
@@ -294,7 +297,7 @@ test("a broken storage never breaks the page", async () => {
     const limit = Number(parsed.searchParams.get("limit"));
     const offset = Number(parsed.searchParams.get("offset"));
     const rows = [];
-    for (let i = offset; i < offset + limit; i += 1) rows.push({ id: i + 1, title: "v" + i });
+    for (let i = offset; i < Math.min(60, offset + limit); i += 1) rows.push({ id: i + 1, title: "v" + i });
     return { ok: true, status: 200, json: async () => ({ videos: rows, total: 60, hasMore: false }) };
   };
 
@@ -536,17 +539,21 @@ test("the watch page never calls a video missing before it has looked", () => {
   assert.match(loader, /renderNotFound\(\);/, "the loader still reports a video that is gone");
 });
 
-test("the home page asks for the catalogue once and paints once", () => {
+test("the home page paints its first page before the whole catalogue", () => {
   const html = read("index.html");
-  /* A 60-row first page followed by the whole catalogue painted the grid
-     twice — the list rebuilt under the visitor's finger — and doubled the
-     background traffic on the connection the video needed. */
-  assert.ok(!html.includes("Catalogue.first()"), "no first page on the home page");
   const refresh = html.slice(html.indexOf("async function startRefresh()"));
   const body = refresh.slice(0, refresh.indexOf("\n    }\n"));
-  const loads = (body.match(/window\.Catalogue\.load\(\)/g) || []).length;
-  const paints = (body.match(/paintData\(/g) || []).length;
-  assert.equal(loads, 1, "one catalogue request");
-  assert.equal(paints, 1, "one paint");
+
+  /* The first paint comes from ONE small page... */
+  assert.match(body, /await window\.Catalogue\.first\(\)/, "the home page starts from the first page");
+  const firstPaint = body.indexOf("paintData(page.videos");
+  const fullLoad = body.indexOf("window.Catalogue.load()");
+  assert.ok(firstPaint > -1 && fullLoad > -1);
+  assert.ok(firstPaint < fullLoad, "the first page is painted before the rest is asked for");
+
+  /* ...and the rest of the catalogue cannot rebuild a grid the visitor has
+     already scrolled into. */
+  assert.match(body, /window\.scrollY < 2/, "a scrolled feed is never rebuilt under the visitor");
+  assert.equal((body.match(/window\.Catalogue\.load\(\)/g) || []).length, 1, "one request for the rest");
 });
 

@@ -939,7 +939,7 @@
          same contract the Library always had. */
       if (state.sort === "newest") {
         mixedFeed = newestFor("library");
-        mixedHome = mixedFeed.slice(0, homeFeedSize(mixedFeed.length));
+        mixedHome = mixedFeed.slice(0, homeFeedSize(Math.max(mixedFeed.length, catalogueTotal)));
       } else {
         /* Pinned videos keep their admin order at the front; everything else
            is ordered by its own stable key (see stableShuffle). That order is
@@ -957,7 +957,7 @@
         const rest = stableShuffle(PINNED_FIRST.filter((video) => !isPinned(video)), seed, 0x51ed270b);
         mixedFeed = pinned.concat(rest);
 
-        const size = homeFeedSize(mixedFeed.length);
+        const size = homeFeedSize(Math.max(mixedFeed.length, catalogueTotal));
         bringRecentIntoHead(mixedFeed, pinned.length, 2);
         mixedHome = mixedFeed.slice(0, size);
       }
@@ -2072,11 +2072,18 @@
     }
 
     let firstDataPainted = false;
+    /* The catalogue's own TOTAL, which can be larger than the rows a first page
+       carried. The home feed's length is derived from the size of the library
+       (see homeFeedSize), so without it a 40-row first page would look like a
+       40-video site and show half the feed it should. */
+    let catalogueTotal = 0;
     let restoredFeed = false;
 
     /* Fresher rows, from the first page or from the whole catalogue. */
-    function paintData(rows) {
+    function paintData(rows, total) {
       if (!Array.isArray(rows) || !rows.length) return;
+      const size = Number(total);
+      if (Number.isFinite(size) && size > catalogueTotal) catalogueTotal = size;
       applyData(rows, true);
       window.SiteNav?.setCategories(categories);
       rebuildOrders();
@@ -2112,23 +2119,41 @@
         })
         .catch(() => { /* a missing Live chat link must not affect a single card */ });
 
-      /* ONE REQUEST, ONE RENDER — the way this page always worked, only now
-         it does not hold the document hostage. Painting a 60-row first page and
-         then the whole catalogue painted the grid TWICE: the second paint threw
-         away every card the visitor was looking at and rebuilt the list under
-         their finger (and doubled the background traffic on the connection that
-         the video needed). The stored catalogue, when there is one, still shows
-         instantly; otherwise the server's cards stay until the real feed lands. */
+      /* THE FIRST PAGE OPENS THE PAGE.
+         One small request (40 rows) is enough to put real, current cards on
+         screen; the rest of the catalogue follows behind it in a single
+         request and only ever ADDS to what is already there.
+
+         This is what makes the page stop getting slower with every upload. The
+         old path waited for the WHOLE catalogue — one request per 500 rows, so
+         a 781-row site needed three round trips before a single fresh card
+         appeared — and then rebuilt the grid in one go. Now the wait for the
+         first card is one request, and its size does not depend on how many
+         videos exist. */
+      let painted = false;
       try {
-        const all = await window.Catalogue.load();
-        paintData(all.videos);
+        const page = await window.Catalogue.first();
+        paintData(page.videos, page.total);
+        painted = true;
       } catch (error) {
         loadError = true;
         console.warn("Video catalogue unavailable after retries.", error);
-        /* Shown even when the server's cards are on screen: the feed beside
-           them is what failed, and the visitor needs a way to ask again. */
         renderChips();
         showFeedError();
+      }
+
+      /* The rest, in the background and in ONE request. It replaces the grid
+         only when the visitor has not started reading it yet (nothing to
+         disturb); otherwise the cards on screen stay exactly where they are and
+         the fuller list is used by the next view. */
+      if (!painted) return;
+      try {
+        const all = await window.Catalogue.load();
+        if (all.videos.length > PAINT_VIDEOS.length && window.scrollY < 2) {
+          paintData(all.videos, all.total);
+        }
+      } catch (error) {
+        /* The cards from the first page are already on screen: nothing to say. */
       }
     }
 
