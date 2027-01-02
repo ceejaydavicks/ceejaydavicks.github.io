@@ -20,7 +20,7 @@
   var WIDTH = 1200;
   var HEIGHT = 630;
   var MAX_BYTES = 300 * 1024;
-  var LOGO_SRC = "/assets/logo-icon-v2.png";
+  var LOGO_SRC = "/assets/logo-wordmark-v3.png";
   var PLACEHOLDER = "/assets/embed-placeholder.webp";
   var FONT = '600 28px Inter, system-ui, -apple-system, "Segoe UI", sans-serif';
 

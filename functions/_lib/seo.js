@@ -11,7 +11,7 @@
 
 export const SITE_NAME = "BootyMansion";
 export const CANONICAL_ORIGIN = "https://bootymansion.com";
-export const OG_LOGO = "/assets/og-logo-v2.png";
+export const OG_LOGO = "/assets/og-logo-v3.png";
 
 /* The home page's own title: "BootyMansion - …" plus a short description of the
    site. 49 characters, so Google shows it whole. The longer description
@@ -62,13 +62,13 @@ export const SITE_ALTERNATE_NAMES = ["Booty Mansion", "bootymansion.com"];
    `max-age=31536000, immutable`, so a browser that has them will never ask
    again. A new name is the only way to replace a file under an immutable URL.
    These are served for one day (see _headers and FAVICON_CACHE_CONTROL). */
-export const FAVICON_ICO = "/favicon.ico";
-export const FAVICON_48 = "/favicon-48x48.png";
-export const FAVICON_96 = "/favicon-96x96.png";
-export const FAVICON_192 = "/favicon-192x192.png";
-export const APPLE_TOUCH_ICON = "/apple-touch-icon.png";
-export const FAVICON_512 = "/icon-512.png";
-export const WEBMANIFEST = "/site.webmanifest";
+export const FAVICON_ICO = "/favicon.ico?v=3";
+export const FAVICON_48 = "/favicon-48x48.png?v=3";
+export const FAVICON_96 = "/favicon-96x96.png?v=3";
+export const FAVICON_192 = "/favicon-192x192.png?v=3";
+export const APPLE_TOUCH_ICON = "/apple-touch-icon.png?v=3";
+export const FAVICON_512 = "/icon-512.png?v=3";
+export const WEBMANIFEST = "/site.webmanifest?v=3";
 
 /* One route per public page. The home page is `/`; the three section pages are
    the existing `?view=` addresses (already what every link on the site points

@@ -514,7 +514,7 @@ function applyHead(video) {
     setMeta("#meta-description", "content", "");
     setMeta("#og-title", "content", "");
     setMeta("#og-description", "content", "");
-    setMeta("#og-image", "content", `${window.location.origin}/assets/og-logo-v2.png`);
+    setMeta("#og-image", "content", `${window.location.origin}/assets/og-logo-v3.png`);
     return;
   }
 
@@ -532,7 +532,7 @@ function applyHead(video) {
   setMeta("#og-title", "content", title);
   setMeta("#og-description", "content", description.slice(0, 300));
   /* Link previews use the site logo, never the video poster. */
-  setMeta("#og-image", "content", `${window.location.origin}/assets/og-logo-v2.png`);
+  setMeta("#og-image", "content", `${window.location.origin}/assets/og-logo-v3.png`);
 
   const canonical = $("#canonical");
   if (canonical) canonical.setAttribute("href", publicWatchUrl(video));

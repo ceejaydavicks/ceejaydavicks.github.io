@@ -102,9 +102,13 @@ const iconLinks = (html) =>
     .map((m) => ({ rel: m[1], href: m[2] }));
 
 const homeIcons = iconLinks(homeHtml);
-check("the home page offers the .ico", homeIcons.some((l) => l.rel === "icon" && l.href === "/favicon.ico"));
-check("the home page offers the 48px PNG", homeIcons.some((l) => l.rel === "icon" && l.href === "/favicon-48x48.png"));
-check("the home page offers the apple-touch-icon", homeIcons.some((l) => l.rel === "apple-touch-icon" && l.href === "/apple-touch-icon.png"));
+/* The links carry a version string (?v=3) so a browser that cached the old icon
+   fetches the new one; the file that is served is the part before the query. */
+const iconPath = (href) => String(href).split("?")[0];
+check("the home page offers the .ico", homeIcons.some((l) => l.rel === "icon" && iconPath(l.href) === "/favicon.ico"));
+check("the home page offers the 48px PNG", homeIcons.some((l) => l.rel === "icon" && iconPath(l.href) === "/favicon-48x48.png"));
+check("the home page offers the apple-touch-icon", homeIcons.some((l) => l.rel === "apple-touch-icon" && iconPath(l.href) === "/apple-touch-icon.png"));
+check("the icons carry the v3 version string", homeIcons.filter((l) => l.rel !== "manifest").every((l) => /\?v=3$/.test(l.href)), homeIcons.map((l) => l.href).join(" "));
 check("the home page offers the manifest", homeIcons.some((l) => l.rel === "manifest"));
 check("no old /favicon-v2-* link survives", !/favicon-v2/.test(homeHtml));
 check("no duplicated icon links", homeIcons.length === new Set(homeIcons.map((l) => l.rel + l.href)).size, `${homeIcons.length} links`);
@@ -115,7 +119,7 @@ for (const file of SHELLS) {
   const raw = readFileSync(join(repo, file), "utf8");
   const fixed = ensureFaviconLinks(raw);
   check(`${file}: has the set after the middleware pass`,
-    fixed.includes('href="/favicon-48x48.png"') && fixed.includes('href="/site.webmanifest"'),
+    fixed.includes('href="/favicon-48x48.png?v=3"') && fixed.includes('href="/site.webmanifest?v=3"'),
     "present");
   check(`${file}: no old /favicon-v2-* link`, !/favicon-v2/.test(fixed));
   check(`${file}: idempotent`, ensureFaviconLinks(fixed) === fixed);
@@ -138,7 +142,8 @@ const FILES = {
   "favicon-96x96.png": 96,
   "favicon-192x192.png": 192,
   "apple-touch-icon.png": 180,
-  "icon-512.png": 512
+  "icon-512.png": 512,
+  "icon-maskable-512.png": 512
 };
 for (const [file, size] of Object.entries(FILES)) {
   const path = join(repo, file);
@@ -153,9 +158,21 @@ for (const [file, size] of Object.entries(FILES)) {
     /* PNG IHDR: width/height are big-endian at bytes 16..24. */
     const width = bytes.readUInt32BE(16);
     const height = bytes.readUInt32BE(20);
-    const colorType = bytes.readUInt8(25); // 2 = truecolour, 6 = truecolour+alpha
+    const colorType = bytes.readUInt8(25); // 2 = truecolour, 3 = palette, 6 = truecolour+alpha
     check(`${file} is ${size}x${size}`, width === size && height === size, `${width}x${height}`);
-    check(`${file} has no transparency`, colorType === 2, `colour type ${colorType} (2 = opaque RGB)`);
+    /* A palette image (type 3) is opaque unless it carries a tRNS chunk, which is
+       how transparency is expressed for palettes. Walk the chunks rather than
+       trusting the type alone. */
+    let hasTRNS = false;
+    for (let i = 8; i + 8 <= bytes.length;) {
+      const length = bytes.readUInt32BE(i);
+      const type = bytes.toString("latin1", i + 4, i + 8);
+      if (type === "tRNS") { hasTRNS = true; break; }
+      if (type === "IEND") break;
+      i += 12 + length;
+    }
+    check(`${file} has no transparency`, (colorType === 2 || colorType === 3) && !hasTRNS,
+      `colour type ${colorType}, tRNS ${hasTRNS}`);
   } else {
     const count = bytes.readUInt16LE(4);
     const dims = [];
@@ -170,14 +187,14 @@ for (const [file, size] of Object.entries(FILES)) {
 /* ---- 6. how the icons are served --------------------------------------- */
 console.log("\n=== serving ===");
 const headers = readFileSync(join(repo, "_headers"), "utf8");
-for (const file of ["/favicon.ico", "/favicon-48x48.png", "/site.webmanifest"]) {
+for (const file of ["/favicon.ico", "/favicon-48x48.png", "/icon-maskable-512.png", "/site.webmanifest"]) {
   const at = headers.indexOf(`\n${file}\n`);
   const block = at >= 0 ? headers.slice(at, headers.indexOf("\n\n", at) + 1) : "";
   check(`${file} is cached for exactly one day`, /max-age=86400/.test(block), block.replace(/\s+/g, " ").trim() || "NO RULE");
   check(`${file} is not cached for a year`, !/31536000/.test(block));
 }
 const routes = JSON.parse(readFileSync(join(repo, "_routes.json"), "utf8"));
-for (const file of ["/favicon.ico", "/favicon-48x48.png", "/site.webmanifest"]) {
+for (const file of ["/favicon.ico", "/favicon-48x48.png", "/icon-maskable-512.png", "/site.webmanifest"]) {
   check(`${file} bypasses the Function (served as a static asset)`, routes.exclude.includes(file), "excluded");
 }
 check("robots.txt does not block the icons", !/Disallow:\s*\/favicon/.test(readFileSync(join(repo, "robots.txt"), "utf8")));

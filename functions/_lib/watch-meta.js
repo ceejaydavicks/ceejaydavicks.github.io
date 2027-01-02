@@ -14,7 +14,7 @@
 import { DEFAULT_BOT_FEED_URL, cachedBotFeedUrl } from "./catalogue.js";
 import { watchPath } from "./seo.js";
 
-export const WATCH_LOGO_IMAGE = "/assets/og-logo-v2.png";
+export const WATCH_LOGO_IMAGE = "/assets/og-logo-v3.png";
 export const SHARE_IMAGE_WIDTH = 1200;
 export const SHARE_IMAGE_HEIGHT = 630;
 

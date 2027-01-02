@@ -21,12 +21,12 @@
        functions/_lib/seo.js so no two pages can disagree. Updating an icon
        means a NEW file name — these are cached, and an old name keeps its
        old bytes in every browser that already has it. -->
-  <link rel="icon" href="/favicon.ico" sizes="48x48">
-  <link rel="icon" type="image/png" sizes="48x48" href="/favicon-48x48.png">
-  <link rel="icon" type="image/png" sizes="96x96" href="/favicon-96x96.png">
-  <link rel="icon" type="image/png" sizes="192x192" href="/favicon-192x192.png">
-  <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
-  <link rel="manifest" href="/site.webmanifest">
+  <link rel="icon" href="/favicon.ico?v=3" sizes="48x48">
+  <link rel="icon" type="image/png" sizes="48x48" href="/favicon-48x48.png?v=3">
+  <link rel="icon" type="image/png" sizes="96x96" href="/favicon-96x96.png?v=3">
+  <link rel="icon" type="image/png" sizes="192x192" href="/favicon-192x192.png?v=3">
+  <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png?v=3">
+  <link rel="manifest" href="/site.webmanifest?v=3">
   <!-- THEME BOOTSTRAP: runs before the stylesheet so the right theme paints first.
        Saved choice wins; otherwise the device setting decides; dark is the default. -->
   <script>
@@ -48,7 +48,7 @@
       var preload = document.createElement("link");
       preload.setAttribute("rel", "preload");
       preload.setAttribute("as", "image");
-      preload.href = "/assets/logo-icon-v3.webp";
+      preload.href = "/assets/logo-wordmark-v3.webp";
       preload.setAttribute("fetchpriority", "high");
       document.head.appendChild(preload);
     })();
@@ -247,8 +247,7 @@
   <footer class="site-footer">
     <div class="shell footer-inner">
       <a class="brand" href="/" aria-label="BootyMansion home"><span class="brand-logo">
-        <img class="brand-logo__mark" src="./assets/logo-icon-v3.webp" alt="" width="137" height="242" loading="lazy" decoding="async">
-        <span class="brand-logo__name" aria-hidden="true"><span class="brand-logo__name-a">BOOTY</span><span class="brand-logo__name-b">MANSION</span></span>
+        <img class="brand-logo__mark" src="./assets/logo-wordmark-v3.webp" alt="" width="400" height="280" loading="lazy" decoding="async">
       </span></a>
       <nav class="footer-legal" aria-label="Legal links">
         <a href="./terms.html">Terms</a><a href="./privacy.html">Privacy</a><a href="./compliance.html">2257</a>
@@ -1966,13 +1965,6 @@
         else if (query.addListener) query.addListener(followSystem);
       }
 
-      // Warm the transparent logo (it is the same file in both themes now) so
-      // the swap between dark and light costs no extra request.
-      const warm = window.requestIdleCallback || ((callback) => window.setTimeout(callback, 1400));
-      warm(() => {
-        const other = new Image();
-        other.src = "./assets/logo-icon-v2.webp";
-      });
     }
 
     /* ================================================================

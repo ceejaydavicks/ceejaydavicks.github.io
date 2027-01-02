@@ -76,7 +76,7 @@
     "box-shadow:0 30px 80px rgba(5,2,12,.62)}",
 
     ".age-gate__logo{display:block;width:min(300px,86%);aspect-ratio:1200/630;margin:0 auto 1.3rem;",
-    "border-radius:16px;background:#050507 url(\"./assets/og-logo-v2.png\") center/contain no-repeat}",
+    "border-radius:16px;background:#050507 url(\"./assets/logo-wordmark-v3.webp\") center/contain no-repeat}",
 
     ".age-gate__badge{display:inline-block;padding:.22rem .7rem;border:1px solid rgba(244,63,94,.4);",
     "border-radius:999px;color:#FB7185;font-size:10.5px;font-weight:600;letter-spacing:.18em;text-transform:uppercase}",
