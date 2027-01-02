@@ -214,6 +214,23 @@ console.log("\n=== the player must not depend on JavaScript running ===");
   check("it is usable without a script (controls + playsinline)",
     Boolean(video) && /controls/.test(video[0]) && /playsinline/.test(video[0]),
     "native controls");
+  /* THE POSTER AND THE PREFETCH BUDGET.
+     preload="metadata" is what stops a phone from downloading the whole file
+     before anyone taps play; the poster is what is on screen in the meantime
+     instead of a black rectangle. The poster is the 480px variant the cards
+     already use, or nothing at all when the row has no real picture — a
+     placeholder would hide the video's own first frame. */
+  check("the player preloads metadata only",
+    Boolean(video) && /preload="metadata"/.test(video[0]),
+    "preload=metadata");
+  check("the player shows its poster immediately",
+    Boolean(video) && /poster="\/t\.jpg\?w=480"/.test(video[0]),
+    video ? video[0].slice(0, 160) : "MISSING");
+  const noThumb = await renderWatchHtml({}, url, shell, target, { ...row, thumbnail_url: "/assets/embed-placeholder.webp" });
+  const noThumbVideo = /<video[^>]*>/.exec(noThumb);
+  check("a placeholder is never used as the player poster",
+    Boolean(noThumbVideo) && !/poster=/.test(noThumbVideo[0]),
+    noThumbVideo ? noThumbVideo[0].slice(0, 120) : "MISSING");
   /* Assert the ATTRIBUTE, not a substring: the shell's skeleton carries
      aria-hidden="true", so a plain /hidden/ match reports success even when the
      element is still visible. `\shidden` cannot match aria-hidden. */

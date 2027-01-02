@@ -184,6 +184,16 @@ function playerSourceJson(row) {
 
    Returns { html, rendered } so the caller knows whether the skeleton may be
    hidden — the two decisions must never disagree. */
+/* The 480px poster the cards use, or "" when there is no real picture. A
+   placeholder is deliberately not used as a player poster: it would hide the
+   video's own first frame behind the site logo. */
+function posterFor(row) {
+  const raw = String((row && row.thumbnail_url) || "").trim();
+  if (!raw || raw.endsWith("/embed-placeholder.webp")) return "";
+  if (!/^https?:\/\//i.test(raw) && !raw.startsWith("/")) return "";
+  return raw.includes("?") ? `${raw}&w=480` : `${raw}?w=480`;
+}
+
 function fillPlayerVideo(html, row) {
   const empty = { html, rendered: false };
   if (!hasPlayableSource(row)) return empty;
@@ -198,7 +208,13 @@ function fillPlayerVideo(html, row) {
 
   const url = escapeAttr(raw);
   const label = escapeAttr(`${row.title || "Video"} video`);
-  const video = `<video controls playsinline preload="metadata" aria-label="${label}"><source src="${url}" type="video/mp4"/></video>`;
+  /* The poster is the same 480px variant the cards already ask for, so the
+     first frame is on screen the moment the HTML parses instead of a black
+     rectangle that waits for metadata. `preload="metadata"` keeps the browser
+     from fetching the file itself until a tap. */
+  const poster = posterFor(row);
+  const posterAttr = poster ? ` poster="${escapeAttr(poster)}"` : "";
+  const video = `<video controls playsinline preload="metadata"${posterAttr} aria-label="${label}"><source src="${url}" type="video/mp4"/></video>`;
   return {
     html: String(html).replace(slot, (whole, open, inner, close) => `${open}${video}${close}`),
     rendered: true

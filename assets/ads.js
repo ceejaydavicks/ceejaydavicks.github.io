@@ -323,13 +323,35 @@
     whenReady(mountAds);
   }
 
-  /* Ads run only after the age gate has been accepted AND the page has
-     finished loading (which is when the preloader hides). A very slow resource
-     can hold `load` back, so there is one bounded fallback — still gated on the
-     age gate. */
+  /* HOW AN AD IS ALLOWED ONTO THE PAGE.
+     Three conditions, in this order, and none of them is negotiable:
+
+       1. the age gate has been accepted (an ad over the gate is not allowed);
+       2. the page has finished loading (`load`), which is also when the
+          preloader hides — so no ad ever competes with the first paint;
+       3. the browser is IDLE (requestIdleCallback), i.e. after the layout and
+          the images that matter. Where it does not exist, a short delay after
+          `load` stands in for it. The idle wait has a ceiling, so a page that
+          never goes idle cannot starve the ad either.
+
+     A slow or failing ad script therefore cannot delay a page opening, a card
+     being tapped or a video starting: by the time it is even requested, all
+     three of those have already happened. */
+  var AD_IDLE_DELAY_MS = 300;
+  var AD_IDLE_TIMEOUT_MS = 2000;
+
+  function whenIdle(callback) {
+    if (typeof window.requestIdleCallback === "function") {
+      window.requestIdleCallback(function () { callback(); }, { timeout: AD_IDLE_TIMEOUT_MS });
+      return;
+    }
+    window.setTimeout(callback, AD_IDLE_DELAY_MS);
+  }
+
   function whenReady(callback) {
     var loaded = document.readyState === "complete";
     var gateTimer = 0;
+    var fired = false;
 
     function gateOpen() {
       var root = document.documentElement;
@@ -339,11 +361,12 @@
     }
 
     function run() {
-      if (!loaded) return;
+      if (!loaded || fired) return;
       if (!gateOpen()) return;
+      fired = true;
       window.clearInterval(gateTimer);
       gateTimer = 0;
-      callback();
+      whenIdle(callback);
     }
 
     if (!loaded) {

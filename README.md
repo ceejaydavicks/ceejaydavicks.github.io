@@ -123,6 +123,33 @@ The public page loads `/api/videos` and `/api/settings` on boot. If the API is
 **unreachable** (static hosting, `server.py`) it falls back to `videos.js`; if the
 API is **empty** it shows the "library opens soon" state instead of fake cards.
 
+### Speed: how a page opens
+
+Nothing a visitor looks at waits for the whole catalogue.
+
+- The server writes the first cards (and the watch page's `<video>`, with its
+  poster and `preload="metadata"`) into the HTML, so the page is complete before
+  a single script runs. Crawlers see the same markup, with no JavaScript.
+- The home page then asks for **one first page of 40 rows** and paints it. The
+  rest of the catalogue follows in **one** background request (`?limit=1500`)
+  and only replaces the grid if the visitor has not scrolled into it yet. The
+  number of requests no longer grows with the number of videos.
+- A watch page's "More like this" starts from that same first page and asks for
+  the rest only when the visitor scrolls to the end of it.
+- Ads (popunder, social bar, native banner) are requested **after** the page has
+  loaded *and* the browser is idle, and they are always `async`: a slow ad
+  network cannot delay a page, a tap or a video. Their switches work exactly as
+  the Settings panel says.
+- There is **no** "slow connection" message, no retry button and no "open
+  anyway" link anywhere. The loader is the only thing a slow page shows; it hides
+  as soon as the document is parsed (or the page calls `Preloader.done()`), and
+  its silent fallback is finite: a tap that has not opened its page after 6
+  seconds is handed to the browser as a plain `location.assign()`, and 8 seconds
+  after that the page is reloaded once — never in a loop.
+
+`docs/performance.md` records the measurements behind these rules, and the
+recipe for the three numbers this environment cannot produce (LCP, CLS, INP).
+
 ### From the Telegram bot Worker (Workers KV)
 
 The bot in `worker/` keeps its own catalogue in Workers KV. The site's

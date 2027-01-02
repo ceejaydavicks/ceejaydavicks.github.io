@@ -1642,23 +1642,13 @@ function ensureWatchVisible() {
   try { window.Preloader?.done?.(); } catch (error) { /* an overlay must never break the page */ }
 }
 
-/* "More like this" has three states and says which one it is in, instead of
-   leaving an empty area. */
+/* "More like this" has two states now: a skeleton while it loads, and the cards.
+   There is NO error state and no message: a list that cannot be loaded simply
+   leaves the cards that are already there, and a visitor is never told that
+   their connection is the problem. */
 function relatedState(state) {
   const skeleton = $("#related-skeleton");
-  const error = $("#related-error");
   if (skeleton) skeleton.hidden = state !== "loading";
-  if (error) error.hidden = state !== "error";
-  if (state === "error") {
-    /* Under real cards the message is about MORE videos; on an empty area it
-       is about the list itself. Either way there is a way forward. */
-    const text = error && error.querySelector(".feed-error__text");
-    if (text) {
-      text.textContent = serverRelatedCards()
-        ? "Couldn't load more videos."
-        : "Couldn't load these videos.";
-    }
-  }
 }
 
 function serverRelatedCards() {
@@ -1666,31 +1656,10 @@ function serverRelatedCards() {
   return Boolean(grid && grid.children.length);
 }
 
-let retryWired = false;
-function wireRetry() {
-  const openAnyway = $("#open-anyway");
-  if (openAnyway) {
-    /* The address this page is already at, in its canonical form: a plain
-       browser navigation that needs no script at all. */
-    const canonical = document.querySelector('link[rel="canonical"]')?.getAttribute("href") || "";
-    openAnyway.href = canonical || `${window.location.origin}${window.location.pathname}`;
-  }
-
-  if (retryWired) return;
-  retryWired = true;
-  /* Retry asks the server again and repaints in place. It is never a reload of
-     a page that already has its player. */
-  $("#retry-watch")?.addEventListener("click", () => {
-    window.Catalogue?.clear();
-    relatedState("loading");
-    startLoading(true);
-  });
-  $("#retry-related")?.addEventListener("click", () => {
-    window.Catalogue?.clear();
-    relatedState("loading");
-    startLoading(true);
-  });
-}
+/* Nothing to wire: the retry buttons and the reload link are gone. The player
+   keeps its own normal behaviour for a file that fails, and the shared loader
+   handles a dead navigation silently (assets/preloader.js). */
+function wireRetry() {}
 
 /* The video's own player and title, from the row the SERVER already sent. No
    request, no waiting: on the reported bad connection this is the difference
@@ -1805,15 +1774,10 @@ async function startLoading(isRetry) {
   if (current) hideWatchError();
 }
 
-function showWatchError() {
-  const panel = $("#watch-error");
-  if (panel) panel.hidden = false;
-}
-
-function hideWatchError() {
-  const panel = $("#watch-error");
-  if (panel) panel.hidden = true;
-}
+/* No panel to show or hide: a slow watch page shows the loader and nothing
+   else. Kept as named no-ops so every caller reads the same as before. */
+function showWatchError() {}
+function hideWatchError() {}
 
 /* ---- start -------------------------------------------------------------- */
 

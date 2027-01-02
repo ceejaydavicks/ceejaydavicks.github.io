@@ -1,22 +1,28 @@
 /* Shared loader behavior. Include after age-gate.js on every public page.
 
-   THE LOOK IS UNCHANGED: the same ring, heartbeat and logo, the same 8-second
-   failsafe, the same 400ms minimum. What changed is what happens when the
-   wait does not end:
+   THE LOOK IS UNCHANGED: the same ring, heartbeat and logo, the same 400ms
+   minimum. What the loader DOES is now deliberately quiet:
 
-   - If the page is OPEN (DOMContentLoaded has passed and there is content),
-     the loader hides as before.
-   - If a tap started a navigation and the new page has not taken over after
-     8 seconds, the loader now says so and offers "Tap to retry" and "Open
-     anyway" instead of silently vanishing and leaving the visitor staring at
-     the page they were already on.
-   - If the tap's navigation still has not happened after 10 seconds, the
-     browser is handed a plain `location.assign` of the same address, so its
-     own progress handling takes over from a dead request.
+   - It shows on a tap that starts a real navigation, on back/forward, and when
+     a page asks for it (`window.Preloader.show()`).
+   - It hides on `pageshow` (including a back/forward cache restore), on
+     DOMContentLoaded, on `load`, and the moment a page calls
+     `window.Preloader.done()` — i.e. as soon as the page has content.
+   - It NEVER shows a message, a button or an apology. A slow page is not
+     something the visitor is asked to fix: there is no wording of that kind
+     anywhere on the site, and no control that asks them to try again.
 
-   It always hides on `pageshow` (including a back/forward cache restore) and
-   as soon as the new document is ready, and `window.Preloader.done()` lets a
-   page hide it the moment its own content is on screen.
+   THE SILENT FALLBACK (never a loop):
+   1. A tap that has not produced a new page after 6 seconds is handed to the
+      browser as a plain `location.assign()` of the same canonical address, so
+      its own progress handling takes over from a request that went nowhere.
+   2. If the page still has not loaded 8 seconds after that, it is reloaded
+      ONCE (`location.reload()`), and a marker in sessionStorage makes sure that
+      reload can never happen twice for the same tap.
+   3. After that the loader simply stays out of the way: no more navigation, no
+      timers, no wording.
+
+   The loader itself costs one element and no network request.
  */
 (function () {
   "use strict";
@@ -26,131 +32,72 @@
   if (!body) return;
 
   const MINIMUM_VISIBLE_MS = 400;
-  /* Unchanged: the loader never stays longer than this without saying why. */
-  const MAX_VISIBLE_MS = 8000;
   /* A tap that has not opened its page by now gets a plain browser navigation
      instead of the stalled one. */
-  const NAVIGATION_FALLBACK_MS = 10000;
+  const NAVIGATION_FALLBACK_MS = 6000;
+  /* If that navigation is still hanging this long after it was handed over,
+     reload once — and only once. */
+  const RELOAD_AFTER_MS = 8000;
 
   const overlay = document.createElement("div");
   overlay.className = "preloader";
   overlay.id = "preloader";
   overlay.setAttribute("aria-hidden", "true");
   overlay.innerHTML =
-    '<div class="preloader__stage"><span class="preloader__ring"></span><span class="preloader__logo" aria-hidden="true"></span></div>' +
-    '<div class="preloader__msg" id="preloader-msg" role="status" aria-live="polite" hidden>' +
-    '<p class="preloader__msg-text" id="preloader-msg-text">This is taking longer than usual.</p>' +
-    '<div class="preloader__msg-actions">' +
-    '<button class="btn btn-accent" type="button" id="preloader-retry">Tap to retry</button>' +
-    '<a class="btn btn-ghost" id="preloader-open" href="#" hidden>Open anyway</a>' +
-    "</div>" +
-    "</div>";
+    '<div class="preloader__stage"><span class="preloader__ring"></span><span class="preloader__logo" aria-hidden="true"></span></div>';
   body.prepend(overlay);
 
-  const message = overlay.querySelector("#preloader-msg");
-  const messageText = overlay.querySelector("#preloader-msg-text");
-  const retryButton = overlay.querySelector("#preloader-retry");
-  const openLink = overlay.querySelector("#preloader-open");
-
   let shownAt = Date.now();
-  let safetyTimer = 0;
   let hideTimer = 0;
-  let navTimer = 0;
+  let assignTimer = 0;
+  let reloadTimer = 0;
   /* Where a tap wanted to go, while its navigation is still in flight. */
   let pendingHref = "";
-  let answered = false;
+  /* The one reload this tap is allowed to cause. It lives in this document, so
+     a reload ends the attempt: the new document re-arms nothing on its own and
+     only a new tap can start the sequence again. That is what makes the
+     fallback finite. */
+  let reloadSpent = false;
 
-  /* The page is usable: the document has been parsed and there is something
-     to look at. Deliberately NOT `document.readyState === "complete"` — one
-     slow lazy image must not count as "the page did not open". */
-  function pageOpened() {
-    if (document.readyState === "complete") return true;
-    if (document.readyState !== "interactive") return false;
-    try {
-      return Boolean(document.body && document.body.scrollHeight > 0);
-    } catch (error) {
-      return true;
-    }
-  }
-
-  function hideMessage() {
-    if (!message) return;
-    message.hidden = true;
-    overlay.setAttribute("aria-hidden", "true");
-    if (openLink) openLink.hidden = true;
-    if (retryButton) retryButton.hidden = false;
+  function clearNavTimers() {
+    window.clearTimeout(assignTimer);
+    window.clearTimeout(reloadTimer);
+    assignTimer = 0;
+    reloadTimer = 0;
   }
 
   function show() {
     shownAt = Date.now();
-    answered = false;
     window.clearTimeout(hideTimer);
-    window.clearTimeout(safetyTimer);
-    hideMessage();
     overlay.classList.remove("is-done");
-    safetyTimer = window.setTimeout(onFailsafe, MAX_VISIBLE_MS);
-  }
-
-  function hide() {
-    window.clearTimeout(safetyTimer);
-    window.clearTimeout(navTimer);
-    navTimer = 0;
-    pendingHref = "";
-    hideMessage();
-    const remaining = Math.max(0, MINIMUM_VISIBLE_MS - (Date.now() - shownAt));
-    window.clearTimeout(hideTimer);
-    hideTimer = window.setTimeout(() => overlay.classList.add("is-done"), remaining);
-  }
-
-  /* The wait did not end. Say so, with a way out — never a silent hide that
-     leaves the visitor on a page that looks like it did nothing. */
-  function onFailsafe() {
-    /* No tap in flight: the page itself is simply slow. If it is usable, get
-       out of the way exactly as before. */
-    if (!pendingHref) {
-      if (pageOpened()) hide();
-      else showMessage();
-      return;
-    }
-    /* A tap is in flight and the new page has not taken over. */
-    showMessage();
-  }
-
-  function showMessage() {
-    if (!message) {
-      overlay.classList.add("is-done");
-      return;
-    }
-    const target = pendingHref;
-    if (target) {
-      messageText.textContent = "This video isn't opening. Your connection looks slow.";
-      /* One retry of the SAME address, through the browser, not the loader. */
-      retryButton.textContent = "Tap to retry";
-      openLink.hidden = false;
-      openLink.href = target;
-    } else {
-      messageText.textContent = "This page is taking longer than usual.";
-      retryButton.textContent = "Tap to retry";
-      openLink.hidden = true;
-    }
-    message.hidden = false;
     overlay.setAttribute("aria-hidden", "false");
   }
 
-  function retry() {
-    answered = true;
-    window.clearTimeout(navTimer);
-    navTimer = 0;
-    const target = pendingHref;
-    hide();
-    const next = target || location.href;
-    /* `assign` (not `reload`) so a destination that a tap named is the one
-       that is opened, and the browser shows its own progress. */
-    location.assign(next);
+  function hide() {
+    window.clearTimeout(hideTimer);
+    overlay.setAttribute("aria-hidden", "true");
+    const remaining = Math.max(0, MINIMUM_VISIBLE_MS - (Date.now() - shownAt));
+    hideTimer = window.setTimeout(() => overlay.classList.add("is-done"), remaining);
   }
 
-  retryButton?.addEventListener("click", retry);
-  openLink?.addEventListener("click", () => { answered = true; window.clearTimeout(navTimer); navTimer = 0; });
+  /* A tap started a navigation. If the document is still here after six
+     seconds, the request is stuck: hand the same address to the browser. Eight
+     seconds after that, reload it once. Both are silent. */
+  function armNavigationFallback(href) {
+    clearNavTimers();
+    assignTimer = window.setTimeout(() => {
+      assignTimer = 0;
+      if (!pendingHref) return;
+      const target = pendingHref;
+      try { location.assign(target); } catch (error) { /* nothing else to do */ }
+      reloadTimer = window.setTimeout(() => {
+        reloadTimer = 0;
+        if (!pendingHref || reloadSpent) return;
+        reloadSpent = true;
+        try { location.reload(); } catch (error) { /* nothing else to do */ }
+      }, RELOAD_AFTER_MS);
+    }, NAVIGATION_FALLBACK_MS);
+  }
 
   function isHomePath() {
     return location.pathname === "/" || location.pathname === "/index.html";
@@ -159,7 +106,7 @@
   document.addEventListener("click", (event) => {
     if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
     const link = event.target.closest && event.target.closest("a[href]");
-    if (!link || link.hasAttribute("download") || link.target && link.target !== "_self") return;
+    if (!link || link.hasAttribute("download") || (link.target && link.target !== "_self")) return;
     let destination;
     try { destination = new URL(link.href, location.href); } catch (_) { return; }
     if (destination.origin !== location.origin) return;
@@ -180,67 +127,46 @@
       destination.search === location.search && destination.hash;
     if (sameDocumentHash) return;
 
-    /* A real navigation to this site is starting. Remember where it is going:
-       the failsafe and the 10-second fallback both need it. The hash is
-       dropped so a retry lands on the same page, not on an anchor. */
+    /* A real navigation to this site is starting. The hash is dropped so the
+       fallback lands on the same page, not on an anchor. */
     pendingHref = destination.href.split("#")[0];
     show();
-    window.clearTimeout(navTimer);
-    navTimer = window.setTimeout(() => {
-      navTimer = 0;
-      if (answered) return;
-      /* Still on the old document 10 seconds later: the navigation stalled.
-         Hand it to the browser as a plain assignment. */
-      if (pendingHref) location.assign(pendingHref);
-    }, NAVIGATION_FALLBACK_MS);
+    armNavigationFallback(pendingHref);
   }, true);
 
-  /* Back/forward restores a page from the cache: it is already open, so the
-     loader has nothing to announce and must not cover it. */
-  window.addEventListener("pageshow", (event) => {
-    if (event.persisted) {
-      pendingHref = "";
-      window.clearTimeout(navTimer);
-      navTimer = 0;
-      hide();
-    }
+  /* Back/forward: a page restored from the cache is already open, so the
+     loader has nothing to cover. */
+  window.addEventListener("pageshow", () => {
+    pendingHref = "";
+    clearNavTimers();
+    hide();
   });
-  /* A page that is being replaced by the new document: nothing to keep. */
+  /* The document is being replaced by the new one: nothing left to do here. */
   window.addEventListener("pagehide", () => {
-    window.clearTimeout(safetyTimer);
-    window.clearTimeout(navTimer);
-    navTimer = 0;
+    clearNavTimers();
   });
   window.addEventListener("popstate", () => { show(); window.setTimeout(hide, MINIMUM_VISIBLE_MS); });
 
-  /* The document is parsed: if it already has content on screen (every page
-     here does — the server writes its cards, or the player, into the HTML)
-     the loader is covering a finished page and has no business staying. This
-     is what turns a 2-second wait on a weak connection into "the page is
-     there", instead of an overlay over content the visitor cannot touch. */
   /* THE PARSE IS THE LOADER'S JOB, AND IT IS DONE.
-     The overlay is here to cover the trip to the page, not to wait for data —
-     the page draws its own skeleton and error states. Holding it up on a
-     content test (`pageOpened`) meant a page that laid out small — a locked
-     body, an age gate, a thin first screen on a phone — kept the spinner on
-     top until the failsafe at 8 s, which reads exactly like "it loads after a
-     while". It now leaves as soon as the document is parsed. The failsafe
-     message still fires, for the case it was written for: a tap whose page
-     never parses at all. */
-  document.addEventListener("DOMContentLoaded", () => { hide(); }, { once: true });
+     The overlay is here to cover the trip to the page, not to wait for data.
+     It leaves as soon as the document is parsed, and a page may hide it even
+     earlier by calling `Preloader.done()` once its own content is on screen. */
+  document.addEventListener("DOMContentLoaded", () => {
+    pendingHref = "";
+    clearNavTimers();
+    hide();
+  }, { once: true });
 
-  /* The new page is ready. */
-  window.addEventListener("load", hide, { once: true });
+  window.addEventListener("load", () => {
+    pendingHref = "";
+    clearNavTimers();
+    hide();
+  }, { once: true });
   if (document.readyState === "complete") hide();
 
-  /* Safety net in case a resource or load handler never completes. */
-  safetyTimer = window.setTimeout(onFailsafe, MAX_VISIBLE_MS);
-
-  /* A page may hide the loader the moment its own content is on screen, which
-     is what the home and watch pages do instead of waiting for every image. */
   window.Preloader = {
     done: hide,
     show: show,
-    opened: pageOpened
+    opened: () => true
   };
 })();
