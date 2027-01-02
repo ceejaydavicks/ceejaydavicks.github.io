@@ -318,33 +318,46 @@ upload is classified the moment it lands.
 
 ## Brand assets
 
-The brand is two files plus one piece of real text, so it stays sharp at every
-size and in both themes:
+Everything visible is cut from the three uploads kept in
+`brand-source/logo-v3-originals/`. Nothing is redrawn, recoloured or sharpened;
+the black background of the JPEGs is removed with colour-to-alpha (alpha = the
+brightest channel above a small noise floor, then the colour divided back out),
+so the anti-aliased edge keeps its own colour and leaves no dark fringe on a
+light surface.
 
-- `assets/logo-icon-v2.png` / `.webp` — the figure, transparent, cropped tight.
-  The header mark, the drawer mark and the link-preview corner stamp.
-- `assets/logo-v2.png` / `.webp` — the wide lockup (figure + wordmark), used by
-  the preloader only.
-- `assets/og-logo-v2.png` — the wide lockup centred on a 1200×630 `#050507`
-  card: the age-gate panel, the admin login panel and the link-preview fallback.
-- `assets/favicon-v2-16/32/192/512.png` and `assets/apple-touch-icon-v2.png` —
-  the icon on a `#050507` square with ~12% padding.
-- The wordmark itself is text, not an image: `.brand-logo__name-a` is "BOOTY" in
-  `#B07CFF` and `.brand-logo__name-b` is "MANSION" in the theme's text colour,
-  Montserrat 600 at ~0.28em tracking. The bar height is unchanged: on phones the
-  lockup stacks (icon above, name below) and from 420px up they sit side by side.
+- `assets/logo-wordmark-v3.png` / `.webp` (400x280) — "BOOTY over MANSION",
+  transparent, cropped with 3% padding. The header mark on every page, the
+  footer mark, the age-gate logo and the admin login logo.
+- `assets/logo-mark-v3.png` / `.webp` (320x227) — the BM monogram, transparent,
+  4% padding. The preloader only.
+- `assets/logo-mark-square-v3.png` / `.webp` (256x256) — the monogram on a
+  transparent square, for the drawer's 34x34 slot.
+- `assets/og-logo-v3.png` (1200x630) — the wordmark centred on solid black: the
+  link-preview fallback (`og:image` / `twitter:image`) for anything without its
+  own 1200x630 share image.
+- `/favicon.ico` (16+32+48), `/favicon-48x48.png`, `/favicon-96x96.png`,
+  `/favicon-192x192.png`, `/apple-touch-icon.png` (180), `/icon-512.png`,
+  `/icon-maskable-512.png` — the monogram on solid black, 8% padding (20% for
+  the maskable one), opaque palette PNGs. Every public page links them with a
+  `?v=3` version string so a cached copy cannot keep the old art, and `_headers`
+  serves them for one day rather than a year.
+- The logo box is still sized by `--brand-mark-h`, so the top bar keeps its
+  height; the wordmark simply occupies less width than the old icon-plus-text
+  lockup did.
+- In light theme only the mark sits on a black rounded badge
+  (`[data-theme="light"] .brand-logo__mark`) so the yellow-orange end of the
+  gradient still reads on white. Dark theme is untouched.
 
-`brand-source/` keeps the two original uploads, untouched, plus
-`prepare-logo.py`, the script that cut them: an edge flood-fill makes only the
-outer black transparent (the black sunglasses, swimsuit and banner stay black),
-the one-pixel anti-aliased seam is re-expressed as artwork colour + coverage so
-there is no dark fringe on a light background, and the result is cropped with 4%
-padding. Nothing is redrawn, recoloured or sharpened.
+`brand-source/build-logo-v3.sh` rebuilds all of those files from the uploads and
+keeps the bytes of every root icon it replaces in
+`brand-source/logo-v3-originals/old-root-icons/`. The pre-`v3` art
+(`logo-icon-v2`/`-v3`, `logo-v2`, `og-logo-v2`, `logo-lockup@3x`,
+`favicon-v2-*`, the older `favicon-32/64/192.png`) is still in the repo but
+nothing references it any more.
 
-The pre-`v2` files (`logo-lockup@3x.png`, `logo-lockup-light@3x.png`,
-`favicon-32.png`, `favicon-64.png`, `favicon-192.png`, `apple-touch-icon.png`)
-are still in `assets/` but nothing references them any more; the `-v2` names are
-what bust the browser cache.
+Share cards are drawn in the admin's browser (`assets/share-image.js`) with the
+v3 wordmark, so a regenerated preview carries the new logo; previews saved
+before this change still carry the old one until they are regenerated.
 
 ## Theme (dark / light)
 
@@ -365,7 +378,7 @@ what bust the browser cache.
 
 ### Palette (crimson-rose)
 
-The accent is crimson-rose; the logo keeps its own purple artwork.
+The accent is crimson-rose; the logo carries its own pink-to-orange gradient artwork.
 
 | Token | Dark | Light | Used for |
 | --- | --- | --- | --- |

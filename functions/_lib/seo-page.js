@@ -392,7 +392,7 @@ function socialImage(row, origin) {
   if (share) return { url: share, width: 1200, height: 630, type: "image/jpeg" };
   const thumb = absoluteImageUrl(row && row.thumbnail_url, origin);
   if (thumb) return { url: thumb, width: 0, height: 0, type: "" };
-  return { url: `${origin}/assets/og-logo-v2.png`, width: 1200, height: 630, type: "image/png" };
+  return { url: `${origin}/assets/og-logo-v3.png`, width: 1200, height: 630, type: "image/png" };
 }
 
 export async function pageMeta(env, url, catalogue = null) {
@@ -556,7 +556,7 @@ export async function renderListHtml(env, url, html) {
     title: meta.title,
     description: meta.description,
     canonical: meta.canonical,
-    ogImage: `${meta.origin}/assets/og-logo-v2.png`,
+    ogImage: `${meta.origin}/assets/og-logo-v3.png`,
     imageWidth: 1200,
     imageHeight: 630,
     imageType: "image/png",
@@ -584,7 +584,7 @@ export async function renderWatchMissingHtml(env, url, html, target, row) {
       title: `Watch · ${SITE_NAME}`,
       description: HOME_DESCRIPTION,
       canonical: `${origin}${path}`,
-      ogImage: `${origin}/assets/og-logo-v2.png`,
+      ogImage: `${origin}/assets/og-logo-v3.png`,
       imageWidth: 1200,
       imageHeight: 630,
       imageType: "image/png",
@@ -604,7 +604,7 @@ export async function renderWatchMissingHtml(env, url, html, target, row) {
     title,
     description,
     canonical: `${origin}${path}`,
-    ogImage: `${origin}/assets/og-logo-v2.png`,
+    ogImage: `${origin}/assets/og-logo-v3.png`,
     imageWidth: 1200,
     imageHeight: 630,
     imageType: "image/png",

@@ -72,8 +72,7 @@
     </button>
     <a class="brand" href="/" aria-label="BootyMansion home">
       <span class="brand-logo">
-        <img class="brand-logo__mark" src="/assets/logo-icon-v3.webp" alt="" width="137" height="242" decoding="async">
-        <span class="brand-logo__name" aria-hidden="true"><span class="brand-logo__name-a">BOOTY</span><span class="brand-logo__name-b">MANSION</span></span>
+        <img class="brand-logo__mark" src="/assets/logo-wordmark-v3.webp" alt="" width="400" height="280" decoding="async">
       </span>
     </a>
     <div class="nav-actions">${extras}${chatTiles}</div>
@@ -83,7 +82,7 @@
 <div class="drawer-overlay" id="drawer-overlay"></div>
 <aside class="nav-drawer" id="site-drawer" aria-label="Main menu" aria-hidden="true" inert>
   <div class="drawer-head">
-    <a class="brand drawer-mark" href="/" aria-label="BootyMansion home"><img src="/assets/logo-icon-v3.webp" alt="" width="34" height="34"></a>
+    <a class="brand drawer-mark" href="/" aria-label="BootyMansion home"><img src="/assets/logo-mark-square-v3.webp" alt="" width="256" height="256"></a>
     <button class="icon-btn drawer-close" type="button" aria-label="Close menu"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"></path></svg></button>
   </div>
   <nav class="drawer-links" aria-label="Main navigation">
